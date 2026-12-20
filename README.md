@@ -325,6 +325,8 @@ cd diagnostics/integration
 
 ## 许可 Licenses
 
+本项目自身代码采用 [MITNC-1.0](LICENSE)（MIT + NO CLAUDE License）授权。
+
 第三方 SDK / 模型 / 资源的许可证：
 
 - Stanford 模型：见 [`Assets/Models/SOURCES.md`](DXRDemo/Assets/Models/SOURCES.md)
