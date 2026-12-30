@@ -97,6 +97,89 @@ internal static class GpuSceneCacheProbe
         Console.WriteLine("PASS: shared base scene + lazy LOD0 AS, distinct writable descriptors, deterministic pixels identical, resize/disposal/cancellation/candidate/device isolation, zero idle scenes; D3D12 Error/Corruption=0.");
     }
 
+    internal static void RunBuild(bool requireCompact)
+    {
+        DxrDevice.TryActivateAgilityRuntime();
+        using var layer = D3D12.D3D12GetDebugInterface<ID3D12Debug>();
+        layer.EnableDebugLayer();
+        using var device = DxrDevice.CreateDefault();
+        using var debug = device.Device.QueryInterface<ID3D12InfoQueue>();
+        var fixture = Fixture();
+        const int edge = 256, stride = edge + 1, meshes = 129;
+        var vertices = new SceneVertex[stride * stride];
+        var indices = new uint[edge * edge * 6];
+        for (int y = 0; y <= edge; y++)
+            for (int x = 0; x <= edge; x++)
+            {
+                var vertex = fixture.Meshes[0].Vertices[0];
+                vertex.Position = new(2f * x / edge - 1, 2f * y / edge - 1, 0, 1);
+                vertices[y * stride + x] = vertex;
+                if (x == edge || y == edge) continue;
+                int k = (y * edge + x) * 6;
+                uint a = (uint)(y * stride + x);
+                indices[k] = a; indices[k + 1] = a + 1; indices[k + 2] = a + stride;
+                indices[k + 3] = a + 1; indices[k + 4] = a + stride + 1; indices[k + 5] = a + stride;
+            }
+        var geometry = Enumerable.Repeat(fixture.Meshes[0], meshes).ToArray();
+        geometry[0] = geometry[0] with { Vertices = vertices, Indices = indices };
+        var instances = Enumerable.Range(0, meshes).Select(i =>
+            new SceneInstance($"grid{i}", i, Matrix4x4.CreateTranslation(i * 4, 0, 0))).ToArray();
+        var scene = fixture with { Meshes = geometry, Instances = instances, Maximum = new(513, 1, 0) };
+        using var single = new GpuSceneCache { BuildBatchSize = 1, CompactionLimit = 0 };
+        using var batched = new GpuSceneCache { CompactionLimit = 0 };
+        using var limited = new GpuSceneCache { CompactionLimit = 1 };
+        using var normal = new GpuSceneCache();
+        GpuSceneCache[] cases = [single, batched, limited, normal];
+        double[][] times = [new double[5], new double[5], new double[5], new double[5]];
+        foreach (var cache in cases) cache.Initialize(device.Device);
+        for (int round = -1; round < 5; round++)
+            for (int k = 0; k < cases.Length; k++)
+            {
+                int i = round % 2 == 0 ? k : cases.Length - k - 1;
+                var cache = cases[i];
+                Require(cache.ResidentSceneCount == 0, "上轮场景尚未释放");
+                var start = System.Diagnostics.Stopwatch.GetTimestamp();
+                using var lease = cache.Acquire(scene, rayTracing: true);
+                double ms = System.Diagnostics.Stopwatch.GetElapsedTime(start).TotalMilliseconds;
+                if (round >= 0) times[i][round] = ms;
+                Require(cache.BlasBatches == (i == 0 ? meshes : 3), "BLAS 批次数不符");
+                Require(cache.PeakStagingBytes <= 16UL << 20, "场景上传暂存超预算");
+                if (i != 3) Require(cache.CompactCopies == 0, "禁用或预算不足时仍进行压实");
+                if (i == 3 && requireCompact) Require(cache.CompactCopies > 0, "未实际压实 BLAS");
+                if (cache.CompactCopies > 0)
+                    Require(cache.LastSourceAddress != cache.LastCompactAddress && cache.LastCompactAddress != 0 &&
+                        cache.BlasBytesBefore > cache.BlasBytesAfter, "压实的地址或页数未变化");
+            }
+        Require(batched.UploadBatches < single.UploadBatches, "上传提交次数没有下降");
+        for (int i = 0; i < cases.Length; i++)
+        {
+            var cache = cases[i];
+            Array.Sort(times[i]);
+            Console.WriteLine($"batch={cache.BuildBatchSize}, limit={cache.CompactionLimit}, acquire median ms={times[i][2]:R}, " +
+                $"upload/BLAS batches={cache.UploadBatches}/{cache.BlasBatches}, staging peak={cache.PeakStagingBytes}, scratch peak={cache.LargestScratch}, " +
+                $"BLAS bytes={cache.BlasBytesBefore}->{cache.BlasBytesAfter}, copies={cache.CompactCopies}, VA=0x{cache.LastSourceAddress:X}->0x{cache.LastCompactAddress:X}");
+        }
+        // 场景首次可见三角形只来自大网格。压实后使用同一 TLAS 绑定进入真实 RayGen。
+        using (var backend = new DxrSceneBackend(normal) { ReferenceMode = true })
+        using (var targets = new Targets(device))
+        {
+            backend.Initialize(device);
+            backend.SetScene(scene);
+            if (requireCompact) Require(normal.CompactCopies > 0, "光追验收未走压实路径");
+            var image = targets.Trace(backend, 4);
+            Require(image[24, 32].Y >= .4f && image.Cast<Vector4>().All(v => float.IsFinite(v.X + v.Y + v.Z)),
+                "压实后 TLAS 未命中发光大网格，或结果非有限");
+            Console.WriteLine($"Trace center={image[24, 32]}");
+        }
+        foreach (var cache in cases) cache.Dispose();
+        for (ulong i = 0; i < debug.NumStoredMessagesAllowedByRetrievalFilter; i++)
+        {
+            var message = debug.GetMessage(i);
+            Require(message.Severity is not (MessageSeverity.Error or MessageSeverity.Corruption), message.Description);
+        }
+        Console.WriteLine("PASS: 129 BLAS，预热一次、正逆序五次；CPU 计时包含场景上传、构建和等待，排除初始化、编译、渲染和呈现。D3D12 Error/Corruption=0。");
+    }
+
     private sealed class Targets : IDisposable
     {
         private readonly GpuTexture<Vector4> _raw, _surface, _guide;

@@ -10,31 +10,103 @@ namespace DXRDemo.Rendering;
 
 public sealed unsafe partial class GpuSceneCache
 {
-    private void Begin()
+    // 上传与加速结构构建共用缓存的独占队列。未提交的录制可在取消时丢弃。
+    private sealed class SceneCommands(GpuSceneCache cache, CancellationToken cancellation) : IDisposable
     {
-        _gpu.CommandAllocator.Reset();
-        _gpu.CommandList.Reset(_gpu.CommandAllocator);
+        private readonly DxrDevice _device = cache._gpu;
+        private readonly GpuStaging _staging = new();
+        private sealed class GpuStaging : GpuResourceOwner { }
+        private ulong _bytes;
+        private int _uploads;
+        private bool _open;
+
+        internal ID3D12GraphicsCommandList4 Commands
+        {
+            get
+            {
+                if (!_open)
+                {
+                    _device.CommandAllocator.Reset();
+                    _device.CommandList.Reset(_device.CommandAllocator);
+                    _open = true;
+                }
+                return _device.CommandList;
+            }
+        }
+
+        internal ID3D12Resource Stage(ulong bytes)
+        {
+            cancellation.ThrowIfCancellationRequested();
+            // 暂存按 committed buffer 的页计费；大资源独占一次提交，不与其他暂存叠加。
+            ulong pages = AlignPage(bytes);
+            if (_uploads != 0 && (_uploads >= cache.BuildBatchSize || _bytes + pages > 16 * 1024 * 1024))
+                Submit();
+            ID3D12Resource staging;
+            try { staging = DxrResources.CreateUploadBuffer(_device.Device, bytes); }
+            catch (Exception error) when (_uploads != 0 && OutOfMemory(error))
+            {
+                Submit();
+                staging = DxrResources.CreateUploadBuffer(_device.Device, bytes);
+            }
+            _uploads++;
+            _bytes += pages;
+            cache.PeakStagingBytes = Math.Max(cache.PeakStagingBytes, _bytes);
+            return _staging.Keep(staging);
+        }
+
+        internal void RetireLargeUpload()
+        {
+            if (_bytes >= 16 * 1024 * 1024) Submit();
+        }
+
+        internal void Submit()
+        {
+            if (!_open) return;
+            cancellation.ThrowIfCancellationRequested();
+            _open = false;
+            _device.CommandList.Close();
+            _device.CommandQueue.ExecuteCommandList(_device.CommandList);
+            try { _device.SignalAndWait(); }
+            catch
+            {
+                // SetEventOnCompletion 失败时仍须保护已提交的资源，直到 fence 退休或设备移除。
+                _device.Device.DeviceRemovedReason.CheckError();
+                ulong value = _device.SignalFence();
+                while (_device.Fence.CompletedValue < value)
+                {
+                    _device.Device.DeviceRemovedReason.CheckError();
+                    Thread.Sleep(1);
+                }
+                throw;
+            }
+            _device.Device.DeviceRemovedReason.CheckError();
+            if (_uploads != 0) cache.UploadBatches++;
+            _staging.Dispose();
+            _bytes = 0;
+            _uploads = 0;
+        }
+
+        public void Dispose()
+        {
+            try { if (_open) _device.CommandList.Close(); }
+            finally { _staging.Dispose(); }
+        }
     }
-    private void End()
+
+    internal int UploadBatches { get; private set; }
+    internal ulong PeakStagingBytes { get; private set; }
+
+    private static ID3D12Resource Fill(ID3D12Resource staging, ReadOnlySpan<byte> bytes)
     {
-        _gpu.CommandList.Close();
-        _gpu.CommandQueue.ExecuteCommandList(_gpu.CommandList);
-        _gpu.SignalAndWait();
-    }
-    private ID3D12Resource Upload(GpuResourceOwner scene, ReadOnlySpan<byte> bytes, ResourceStates state = ResourceStates.NonPixelShaderResource | ResourceStates.PixelShaderResource)
-    {
-        using var staging = DxrResources.CreateUploadBuffer(_gpu.Device, (ulong)Math.Max(bytes.Length, 16));
         void* pointer;
         staging.Map(0, null, &pointer).CheckError();
-        NativeMemory.Clear(pointer, (nuint)Math.Max(bytes.Length, 16));
-        bytes.CopyTo(new Span<byte>(pointer, bytes.Length));
-        staging.Unmap(0);
-        var output = scene.Keep(DxrResources.CreateDefaultBuffer(_gpu.Device, (ulong)Math.Max(bytes.Length, 16), ResourceFlags.None, ResourceStates.CopyDest));
-        Begin();
-        _gpu.CommandList.CopyBufferRegion(output, 0, staging, 0, (ulong)Math.Max(bytes.Length, 16));
-        _gpu.CommandList.ResourceBarrierTransition(output, ResourceStates.CopyDest, state);
-        End();
-        return output;
+        try
+        {
+            if (bytes.Length < 16) NativeMemory.Clear(pointer, 16);
+            bytes.CopyTo(new Span<byte>(pointer, bytes.Length));
+        }
+        finally { staging.Unmap(0); }
+        return staging;
     }
 
     private GpuScene BuildScene(SceneAsset asset, CancellationToken cancellation)
@@ -46,6 +118,21 @@ public sealed unsafe partial class GpuSceneCache
         var scene = new GpuScene { Asset = asset };
         try
         {
+            UploadBatches = 0;
+            PeakStagingBytes = 0;
+            using var uploads = new SceneCommands(this, cancellation);
+            ID3D12Resource Upload(GpuScene owner, ReadOnlySpan<byte> bytes,
+                ResourceStates state = ResourceStates.NonPixelShaderResource | ResourceStates.PixelShaderResource)
+            {
+                ulong count = (ulong)Math.Max(16, bytes.Length);
+                var staging = Fill(uploads.Stage(count), bytes);
+                var output = owner.Keep(DxrResources.CreateDefaultBuffer(_gpu.Device, count, ResourceFlags.None, ResourceStates.CopyDest));
+                uploads.Commands.CopyBufferRegion(output, 0, staging, 0, count);
+                uploads.Commands.ResourceBarrierTransition(output, ResourceStates.CopyDest, state);
+                uploads.RetireLargeUpload();
+                return output;
+            }
+
             int vertexCount = 0, indexCount = 0;
             var offsets = new (int Vertex, int Index)[asset.Meshes.Length];
             for (int i = 0; i < offsets.Length; i++)
@@ -54,6 +141,7 @@ public sealed unsafe partial class GpuSceneCache
                 vertexCount = checked(vertexCount + asset.Meshes[i].Vertices.Length);
                 indexCount = checked(indexCount + asset.Meshes[i].Indices.Length);
             }
+            cancellation.ThrowIfCancellationRequested();
             var vertices = new SceneVertex[vertexCount];
             var indices = new uint[indexCount];
             for (int i = 0; i < offsets.Length; i++)
@@ -139,104 +227,25 @@ public sealed unsafe partial class GpuSceneCache
             for (int i = 0; i < asset.Textures.Length; i++)
             {
                 cancellation.ThrowIfCancellationRequested();
-                UploadTexture(scene, asset.Textures[i], i);
+                UploadTexture(uploads, scene, asset.Textures[i], i);
             }
             cancellation.ThrowIfCancellationRequested();
+            uploads.Submit();
             return scene;
         }
-        catch { try { _gpu.SignalAndWait(); } finally { scene.Dispose(); } throw; }
-    }
-
-    private RayTracingScene BuildRayTracingScene(GpuScene scene, CancellationToken cancellation)
-    {
-        SceneAsset asset = scene.Asset;
-        if (asset.Instances.Length > 1 << 24)
-            throw new NotSupportedException("DXR instance IDs are limited to 24 bits.");
-        var offsets = scene.MeshOffsets;
-        var result = new RayTracingScene();
-        try
-        {
-            var blas = new ID3D12Resource[asset.Meshes.Length];
-            for (int i = 0; i < blas.Length; i++)
-            {
-                cancellation.ThrowIfCancellationRequested();
-                SceneMesh mesh = asset.Meshes[i];
-                SceneMaterial material = asset.Materials[mesh.Material];
-                bool opaque = material.Flags.X == 0 && material.Transmission.X == 0;
-                var geometry = new RaytracingGeometryDescription(new RaytracingGeometryTrianglesDescription(
-                    new GpuVirtualAddressAndStride(scene.Vertices.GPUVirtualAddress + (ulong)offsets[i].Vertex * 80, 80),
-                    Format.R32G32B32_Float, (uint)mesh.Vertices.Length, transform3x4: 0,
-                    indexBuffer: scene.Indices.GPUVirtualAddress + (ulong)offsets[i].Index * 4,
-                    indexFormat: Format.R32_UInt, indexCount: (uint)mesh.Indices.Length),
-                    opaque ? RaytracingGeometryFlags.Opaque : RaytracingGeometryFlags.None);
-                var inputs = new BuildRaytracingAccelerationStructureInputs
-                {
-                    Type = RaytracingAccelerationStructureType.BottomLevel,
-                    Flags = RaytracingAccelerationStructureBuildFlags.PreferFastTrace,
-                    DescriptorsCount = 1,
-                    Layout = ElementsLayout.Array,
-                    GeometryDescriptions = [geometry]
-                };
-                blas[i] = BuildAcceleration(result, inputs);
-            }
-            var descriptions = new byte[checked(asset.Instances.Length * 64)];
-            for (int i = 0; i < asset.Instances.Length; i++)
-            {
-                SceneInstance instance = asset.Instances[i];
-                SceneMaterial material = asset.Materials[asset.Meshes[instance.Mesh].Material];
-                Span<byte> desc = descriptions.AsSpan(i * 64, 64);
-                Span<float> transform = MemoryMarshal.Cast<byte, float>(desc[..48]);
-                Matrix4x4 m = Matrix4x4.Transpose(instance.Transform);
-                MemoryMarshal.CreateReadOnlySpan(ref m.M11, 12).CopyTo(transform);
-                // bit 0 是普通射线，bit 1 是仅透射阴影，bit 2 是不透明阴影。
-                // TLAS 提前过滤不透明物体，避免每次玻璃查询都为墙面触发 any-hit。
-                uint visibilityMask = material.Transmission.X > 0 ? 3u : 5u;
-                MemoryMarshal.Write(desc[48..], (uint)i | (visibilityMask << 24));
-                // DXR 在实例变换前判定绕序，与 glTF 物体空间法线一致；
-                // 镜像实例继续沿用同一逆转置法线和剔除语义。
-                uint instanceFlags = 0;
-                if (material.Flags.Z != 0 || material.Transmission.X > 0)
-                    instanceFlags |= (uint)RaytracingInstanceFlags.TriangleCullDisable;
-                MemoryMarshal.Write(desc[52..], instanceFlags << 24);
-                MemoryMarshal.Write(desc[56..], blas[instance.Mesh].GPUVirtualAddress);
-            }
-            var instanceBuffer = Upload(result, descriptions);
-            result.Tlas = BuildAcceleration(result, new BuildRaytracingAccelerationStructureInputs
-            {
-                Type = RaytracingAccelerationStructureType.TopLevel,
-                Flags = RaytracingAccelerationStructureBuildFlags.PreferFastTrace,
-                DescriptorsCount = (uint)asset.Instances.Length,
-                Layout = ElementsLayout.Array,
-                InstanceDescriptions = instanceBuffer.GPUVirtualAddress
-            });
-            cancellation.ThrowIfCancellationRequested();
-            return result;
-        }
-        catch { try { _gpu.SignalAndWait(); } finally { result.Dispose(); } throw; }
+        catch { scene.Dispose(); throw; }
     }
 
     private static TextureAddressMode Address(int wrap) => wrap == 33071 ? TextureAddressMode.Clamp : wrap == 33648 ? TextureAddressMode.Mirror : TextureAddressMode.Wrap;
 
-    private ID3D12Resource BuildAcceleration(GpuResourceOwner scene, BuildRaytracingAccelerationStructureInputs inputs)
-    {
-        var info = _gpu.Device.GetRaytracingAccelerationStructurePrebuildInfo(inputs);
-        var result = scene.Keep(DxrResources.CreateDefaultBuffer(_gpu.Device, info.ResultDataMaxSizeInBytes, ResourceFlags.AllowUnorderedAccess, ResourceStates.RaytracingAccelerationStructure));
-        using var scratch = DxrResources.CreateDefaultBuffer(_gpu.Device, info.ScratchDataSizeInBytes, ResourceFlags.AllowUnorderedAccess, ResourceStates.UnorderedAccess);
-        Begin();
-        _gpu.CommandList.BuildRaytracingAccelerationStructure(new(result.GPUVirtualAddress, inputs, 0, scratch.GPUVirtualAddress));
-        _gpu.CommandList.ResourceBarrierUnorderedAccessView(result);
-        End();
-        return result;
-    }
-
-    private void UploadTexture(GpuScene scene, SceneTexture source, int index)
+    private void UploadTexture(SceneCommands uploads, GpuScene scene, SceneTexture source, int index)
     {
         bool compressed = source.Bc7Mips != null;
         byte[][] mips = source.Bc7Mips ?? source.Mips;
         if (source.Width <= 0 || source.Height <= 0 || mips.Length == 0 ||
             mips.Length > 1 + BitOperations.Log2((uint)Math.Max(source.Width, source.Height)))
             throw new InvalidDataException("贴图尺寸或 mip 数量无效。");
-        // 在 Begin 前检查每级数据；无效候选不能留下仍在录制的命令列表。
+        // 在分配纹理前检查每级数据；无效候选会丢弃整批未提交的录制。
         int RowBytes(int width) => compressed ? checked(((width + 3) / 4) * 16) : checked(width * 4);
         int Rows(int height) => compressed ? (height + 3) / 4 : height;
         int checkWidth = source.Width, checkHeight = source.Height;
@@ -251,7 +260,6 @@ public sealed unsafe partial class GpuSceneCache
             (source.Srgb ? Format.R8G8B8A8_UNorm_SRgb : Format.R8G8B8A8_UNorm);
         var desc = ResourceDescription.Texture2D(format,
             (uint)source.Width, (uint)source.Height, 1, (ushort)mips.Length);
-        var texture = scene.Keep(_gpu.Device.CreateCommittedResource(new HeapProperties(HeapType.Default), HeapFlags.None, desc, ResourceStates.CopyDest));
         // 上传阶段遵守 D3D12 的行与切片对齐；帧渲染不再创建这些暂存资源。
         ulong total = 0;
         int w = source.Width, h = source.Height;
@@ -262,29 +270,32 @@ public sealed unsafe partial class GpuSceneCache
             w = Math.Max(1, w / 2);
             h = Math.Max(1, h / 2);
         }
-        using var staging = DxrResources.CreateUploadBuffer(_gpu.Device, total);
+        var staging = uploads.Stage(total);
+        var texture = scene.Keep(_gpu.Device.CreateCommittedResource(new HeapProperties(HeapType.Default), HeapFlags.None, desc, ResourceStates.CopyDest));
         void* p;
         staging.Map(0, null, &p).CheckError();
-        w = source.Width;
-        h = source.Height;
-        ulong offset = 0;
-        Begin();
-        for (int i = 0; i < mips.Length; i++)
+        try
         {
-            int rowBytes = RowBytes(w), rows = Rows(h);
-            offset = (offset + 511) & ~511ul;
-            uint pitch = (uint)((rowBytes + 255) & ~255);
-            for (int y = 0; y < rows; y++)
-                mips[i].AsSpan(y * rowBytes, rowBytes).CopyTo(new Span<byte>((byte*)p + offset + (ulong)y * pitch, rowBytes));
-            var footprint = new PlacedSubresourceFootPrint { Offset = offset, Footprint = new SubresourceFootPrint { Format = desc.Format, Width = (uint)w, Height = (uint)h, Depth = 1, RowPitch = pitch } };
-            _gpu.CommandList.CopyTextureRegion(new TextureCopyLocation(texture, (uint)i), 0, 0, 0, new TextureCopyLocation(staging, footprint));
-            offset += pitch * (uint)rows;
-            w = Math.Max(1, w / 2);
-            h = Math.Max(1, h / 2);
+            w = source.Width;
+            h = source.Height;
+            ulong offset = 0;
+            for (int i = 0; i < mips.Length; i++)
+            {
+                int rowBytes = RowBytes(w), rows = Rows(h);
+                offset = (offset + 511) & ~511ul;
+                uint pitch = (uint)((rowBytes + 255) & ~255);
+                for (int y = 0; y < rows; y++)
+                    mips[i].AsSpan(y * rowBytes, rowBytes).CopyTo(new Span<byte>((byte*)p + offset + (ulong)y * pitch, rowBytes));
+                var footprint = new PlacedSubresourceFootPrint { Offset = offset, Footprint = new SubresourceFootPrint { Format = desc.Format, Width = (uint)w, Height = (uint)h, Depth = 1, RowPitch = pitch } };
+                uploads.Commands.CopyTextureRegion(new TextureCopyLocation(texture, (uint)i), 0, 0, 0, new TextureCopyLocation(staging, footprint));
+                offset += pitch * (uint)rows;
+                w = Math.Max(1, w / 2);
+                h = Math.Max(1, h / 2);
+            }
         }
-        staging.Unmap(0);
-        _gpu.CommandList.ResourceBarrierTransition(texture, ResourceStates.CopyDest, ResourceStates.NonPixelShaderResource | ResourceStates.PixelShaderResource);
-        End();
+        finally { staging.Unmap(0); }
+        uploads.Commands.ResourceBarrierTransition(texture, ResourceStates.CopyDest, ResourceStates.NonPixelShaderResource | ResourceStates.PixelShaderResource);
+        uploads.RetireLargeUpload();
         _gpu.Device.CreateShaderResourceView(texture, null, scene.TextureViews.GetCPUDescriptorHandleForHeapStart() + index * _stride);
     }
 
