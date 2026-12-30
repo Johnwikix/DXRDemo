@@ -14,7 +14,8 @@ public enum RayTraceDenoiserMode
     None = 0,
     TemporalOnly = 1,
     NrdRelax = 2,
-    Optix = 3
+    Optix = 3,
+    NrdReblur = 4
 }
 
 public sealed class RayTracePass : ISceneShaderPass, IRenderDiagnostics
@@ -99,7 +100,8 @@ public sealed class RayTracePass : ISceneShaderPass, IRenderDiagnostics
             string reconstruction = sr == null ? "SR INITIALIZING" : sr.Active == ReconstructionMode.Off
                 ? (sr.Requested == ReconstructionMode.Off ? "SR OFF / NATIVE" : $"{sr.Requested} UNAVAILABLE / NATIVE")
                 : $"SR {sr.Active}  {sr.InputWidth}x{sr.InputHeight} -> {sr.OutputWidth}x{sr.OutputHeight}";
-            string denoiser = sr?.Active == ReconstructionMode.DlssRayReconstruction ? "DLSS RAY RECONSTRUCTION" : s.Denoiser == RayTraceDenoiserMode.NrdRelax
+            string denoiser = sr?.Active == ReconstructionMode.DlssRayReconstruction ? "DLSS RAY RECONSTRUCTION" : sr?.ReblurActive == true ? "NRD REBLUR" :
+                s.Denoiser is RayTraceDenoiserMode.NrdRelax or RayTraceDenoiserMode.NrdReblur
                 ? (sr?.NrdActive == true ? "NRD RELAX" : "TEMPORAL (NRD UNAVAILABLE)") : s.Denoiser == RayTraceDenoiserMode.Optix
                 ? (sr?.OptixActive == true ? "OPTIX AI" : "TEMPORAL (OPTIX UNAVAILABLE)") : s.Denoiser.ToString().ToUpperInvariant();
             return $"DXR RTXPT\n{model}{(Session.IsLoading ? "  LOADING" : "")}\n{s.Samples} SPP  {s.Bounces} BOUNCES  DENOISE {denoiser}\n{reconstruction}";
@@ -144,14 +146,15 @@ public sealed class RayTracePass : ISceneShaderPass, IRenderDiagnostics
         var hdr = parameter is HdrRenderParameters p ? p : HdrRenderParameters.Default;
         if (_reconstruction == null) Volatile.Write(ref _reconstruction, new PathTracingResolve(_device!, _renderer.Reconstruction, _renderer.Display));
         if (_renderer.Activate(this)) { _reconstruction.Reset(); _previousSettings = null; }
+        bool requestNrd = s.Denoiser is RayTraceDenoiserMode.NrdRelax or RayTraceDenoiserMode.NrdReblur;
         _reconstruction.Configure(scene.Reconstruction, scene.RenderScale, width, height,
-            s.Denoiser == RayTraceDenoiserMode.NrdRelax, pbr: true, s.Denoiser == RayTraceDenoiserMode.Optix);
+            requestNrd, pbr: true, optix: s.Denoiser == RayTraceDenoiserMode.Optix, reblur: s.Denoiser == RayTraceDenoiserMode.NrdReblur);
         Session.PublishReconstructionStatus(_reconstruction.Status);
         if (!_reconstruction.LinearPipelineActive)
             throw new InvalidOperationException("PBR 线性管线初始化失败：" + _reconstruction.Status.Message);
 
         bool nrd = _reconstruction.Status.NrdActive;
-        RayTraceDenoiserMode denoiserMode = s.Denoiser == RayTraceDenoiserMode.NrdRelax && !nrd ? RayTraceDenoiserMode.TemporalOnly : s.Denoiser;
+        RayTraceDenoiserMode denoiserMode = requestNrd && !nrd ? RayTraceDenoiserMode.TemporalOnly : s.Denoiser;
         int inputWidth = _reconstruction.InputWidth;
         int inputHeight = _reconstruction.InputHeight;
         EnsureTextures(inputWidth, inputHeight);
