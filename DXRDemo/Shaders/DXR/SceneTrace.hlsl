@@ -81,10 +81,10 @@ void DirectClassic(Surface s,float3 v,inout uint rng,AreaProposal proposal,inout
         }
     }
 }
+#include "SceneLighting.hlsli"
 #if DXR_SHARC
 #include "PathSharc.hlsli"
 #endif
-#include "SceneLighting.hlsli"
 #include "PathStablePlanes.hlsli"
 
 // Current-frame reprojection is a cache lookup, never a temporal filter for glass.

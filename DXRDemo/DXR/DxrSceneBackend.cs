@@ -325,7 +325,7 @@ internal sealed unsafe partial class DxrSceneBackend : IDisposable, ISceneUpload
             data.CausticSettings == _previous.CausticSettings && data.Forward.W == _previous.Forward.W &&
             Vector3.Dot(camera.Forward, new(_previous.Forward.X, _previous.Forward.Y, _previous.Forward.Z)) > .9f &&
             Vector3.Distance(camera.Origin, new(_previous.Origin.X, _previous.Origin.Y, _previous.Origin.Z)) < data.Limits.Y * .1f;
-        if (SharcActive && !ReferenceMode && bounces > 1)
+        if (SharcActive && !ReferenceMode && bounces > 2)
         {
             int step = Math.Max(6, Math.Max((raw.Width + 319) / 320, (raw.Height + 179) / 180));
             data.RadianceSettings = new(step, RadianceCapacity, CollectSharcStatistics ? 1 : 0, 0);

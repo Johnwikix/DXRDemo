@@ -45,8 +45,10 @@ internal static class SharcProbe
                 backend.SetScene(scene with { Lights = [] });
                 Trace(frames + 1, 0);
                 Require(backend.SharcResetCount == 3 && Energy(raw) == 0, "场景替换后残留光照");
+                backend.Trace(camera, frames + 2, 1, 2, default, 0, raw, normal, surface, guide, signals);
+                Require(backend.SharcUpdateCount == frames + 2, "二跳预算不应复用多跳缓存");
                 backend.ReferenceMode = true;
-                Trace(frames + 2, 0);
+                Trace(frames + 3, 0);
                 Require(backend.SharcUpdateCount == frames + 2, "参考帧更新了 SHaRC");
             }
             else Require(backend.SharcUpdateCount == 0 && backend.SharcStatistics == null, "回退仍分配或更新了缓存");

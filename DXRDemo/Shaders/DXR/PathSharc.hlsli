@@ -60,8 +60,9 @@ void UpdateRadianceGrid() {
     SharcInit(state);
     uint rng=PathSeed(pixel,frame,4096);
     float pdf=0,cone=0;
-    uint end=min((uint)Control.y,4u);
-    [loop] for(uint bounce=0;bounce<=end;bounce++) {
+    // 查询只发生在第二个顶点。即便命中来自更新主面的值，也不能超出原剩余深度。
+    uint end=min((uint)Control.y-1,4u);
+    [loop] for(uint bounce=0;bounce<end;bounce++) {
         Payload hit=Trace(position,direction,CameraRight.w,false,rng);
         if(hit.instance==0xffffffff) {
             float w=pdf>0?Weight(pdf,EnvironmentPdf(direction)):1;
@@ -76,14 +77,20 @@ void UpdateRadianceGrid() {
             SharcUpdateMiss(RadianceGrid(),state,emission+s.base);
             return;
         }
-        if(s.transmission>0||bounce==end) {
+        if(s.transmission>0) {
             SharcUpdateMiss(RadianceGrid(),state,emission);
             return;
         }
         float3 diffuse,specular,unfiltered,momentD,momentS;
         Reservoir feedback=(Reservoir)0;
+        // 末顶点不再散射，没有竞争的 BSDF 样本。
+        s.bsdfSampling=bounce+1<end?1:0;
         DirectClassic(s,-direction,rng,(AreaProposal)0,feedback,1,diffuse,specular,unfiltered,momentD,momentS);
-        if(!SharcUpdateHit(RadianceGrid(),state,RadianceHit(s,emission),diffuse+specular+unfiltered,Random(rng)))return;
+        // 缓存值替代命中点剩余光照，因此在更新时包含光子贡献，查询成功后不重复采集。
+        float3 causticD,causticS;
+        GatherCaustics(s,-direction,causticD,causticS,momentD,momentS);
+        float3 lighting=diffuse+specular+unfiltered+causticD+causticS;
+        if(!SharcUpdateHit(RadianceGrid(),state,RadianceHit(s,emission),lighting,Random(rng))||bounce+1==end)return;
         ScatterResult sample=Scatter(s,-direction,ScatterSamples(pixel,frame,513+bounce));
         if(!sample.valid)return;
         SharcSetThroughput(state,sample.weight);

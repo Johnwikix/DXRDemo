@@ -1,4 +1,6 @@
 using System.IO;
+using System.Security.Cryptography;
+using System.Text;
 using DXRDemo.Rendering;
 using SharpGen.Runtime;
 using Vortice.Direct3D12;
@@ -44,13 +46,34 @@ internal sealed unsafe partial class DxrSceneBackend
         }
     }
 
+    // 限定 1.8.3 的结构和原子操作契约。只在启动时读取本机头文件，允许 Git 的 CRLF/LF 差异。
+    private static bool CompatibleSharcHeaders(string directory)
+    {
+        bool Matches(string file, string expected)
+        {
+            var source = File.ReadAllText(Path.Combine(directory, file)).ReplaceLineEndings("\n");
+            return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(source))) == expected;
+        }
+        try
+        {
+            return Matches("HashGridTypes.h", "F5A04FF7F7A511CB8CCD7150FDF39E689F10AFA4C0C355982EF52F6859E9340F")
+                && Matches("HashGridCommon.h", "74585A8AF1EEE32C90C9F56EF0DB5D50CA8929AC4D1FBC093EA8664957B02334")
+                && Matches("SharcTypes.h", "CDE3F200E4E84F029968DFFD9EEDE5228F2AE0B0BBC166D2BABB1AA88DC044B3")
+                && Matches("SharcCommon.h", "097E5238A3C3A3360D1E8685B56189A75B5C663DBDCC74383D5384C61B936A76");
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+        {
+            return false;
+        }
+    }
+
     private bool TryInitializeSharc(bool inline, bool model69)
     {
         string? directory = Environment.GetEnvironmentVariable("DXR_SHARC_INCLUDE_DIR");
         if (string.IsNullOrWhiteSpace(directory) || ShaderLibraryFile != "SceneTrace.hlsl") return false;
-        if (!Path.IsPathFullyQualified(directory) || !File.Exists(Path.Combine(directory, "SharcCommon.h")))
+        if (!Path.IsPathFullyQualified(directory) || !CompatibleSharcHeaders(directory))
         {
-            SharcStatus = "缺少本地 SHaRC 头文件或目录不是绝对路径";
+            SharcStatus = "需要原版 SHaRC 1.8.3 头文件的可读绝对路径";
             return false;
         }
         if (!inline || _gpu.HighestShaderModel < ShaderModel.Model6_6 ||
