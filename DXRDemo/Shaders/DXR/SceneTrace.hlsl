@@ -239,10 +239,8 @@ void RenderPixel(bool transparentPass) {
     const uint maxGlassStrata=4;
     uint glassBranches=2,glassStrata=1;
     float4 closestGlassSurface=primarySurface,closestGlassNormal=0;
-    Surface g=(Surface)0;
-    float primarySpread=CameraForward.w*2/Size.y;
     if(guide.instance!=0xffffffff) {
-        g=Evaluate(guide.instance,guide.primitive,guide.bary,guide.t*primarySpread,-primary);
+        Surface g=Evaluate(guide.instance,guide.primitive,guide.bary,guide.t*CameraForward.w*2/Size.y,-primary);
         feedback.position=g.p; feedback.normal=g.n; feedback.material=g.material; feedback.roughness=g.roughness;
         glass=g.transmission>0;
         // 接近镜面的粗糙玻璃仍分层采样，但主 SH 降噪保留其实际界面引导。
@@ -315,8 +313,6 @@ void RenderPixel(bool transparentPass) {
     float hitD=0,hitS=NRD_FrontEnd_SpecHitDistAveraging_Begin(),countD=0;
     uint pathsPerSample=transparentPass || splitGlass?glassBranches+glassStrata-1:1u;
     uint pathCount=solidRr?1u:(uint)Control.x*pathsPerSample;
-    // 正中心引导与首跳射线完全相同才可复用取样。覆盖、参考和粗玻璃使用各自的射线。
-    bool reusePrimary=!coverage && PathSettings.x==0 && !sampleRoughGlass;
     for(uint sample=0;sample<pathCount;sample++) {
         uint sampleIndex=(uint)Control.z*pathCount+sample;
         uint glassBranch=sample%pathsPerSample;
@@ -327,7 +323,7 @@ void RenderPixel(bool transparentPass) {
             float2 sampleNdc=(float2(pixel)+.5+sampleOffset)/Size.xy*2-1;
             rayDirection=normalize(CameraForward.xyz+CameraRight.xyz*sampleNdc.x*(Size.x/Size.y)*CameraForward.w-CameraUp.xyz*sampleNdc.y*CameraForward.w);
         }
-        PathState path=BeginPath(CameraOrigin.xyz,rayDirection,primarySpread);
+        PathState path=BeginPath(CameraOrigin.xyz,rayDirection,CameraForward.w*2/Size.y);
         float secondaryDistance=0; int firstLobe=-1; float3 firstDirection=0;
         bool hitDistanceRecorded=false,deterministicPath=false,primaryGlassMatch=false,stratifiedTransmission=false;
         uint plane=0;
@@ -336,7 +332,8 @@ void RenderPixel(bool transparentPass) {
             // NEE, alpha traversal, BSDF and roulette have independent random streams.
             rng=Hash32Combine(PathSeed(pixel,bounce,2),sampleIndex);
             Payload hit;
-            if(step==0 && reusePrimary) hit=guide;
+            // 只保留命中信息，避免完整首表面记录贯穿全部样本和反弹。
+            if(step==0 && !coverage && PathSettings.x==0 && !sampleRoughGlass) hit=guide;
             else hit=Trace(path.origin,path.direction,CameraRight.w,false,rng,false,bounce==0 && opaqueForNrd);
             if(bounce==0) reactive=max(reactive,(float)(hit.transparency&1));
             if(bounce>0 && !hitDistanceRecorded) secondaryDistance+=hit.instance==0xffffffff?65504:min(hit.t,65504);
@@ -354,9 +351,7 @@ void RenderPixel(bool transparentPass) {
             }
             path.coneWidth+=path.coneSpread*hit.t;
             path.distanceSinceScatter+=hit.t;
-            Surface s;
-            [branch] if(step==0 && reusePrimary) s=g;
-            else s=Evaluate(hit.instance,hit.primitive,hit.bary,path.coneWidth,-path.direction);
+            Surface s=Evaluate(hit.instance,hit.primitive,hit.bary,path.coneWidth,-path.direction);
             if(s.thickness>0) s.eta=InterfaceEta(path,s,hit.instance);
             Material m=Materials[s.material];
             bool sharpDetail=deterministicPath && (hit.transparency&1)==0;
