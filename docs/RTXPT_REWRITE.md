@@ -241,3 +241,9 @@ Intel Arc 140T，驱动 32.0.101.8991。SM 6.5 的 TraceRay 与内联、SM 6.9 �
 在同一台 Intel Arc 140T 上，x64 Debug 和 Release 分别构建，设置探针通过 29 项检查。通过 lvt 操作 Release 实际窗口，使用原光栅版的 `ShaderId=raster` 启动。设置窗口只显示 DXR Path Trace，默认降噪选中 RELAX。选择紧跟 OptiX 的 REBLUR 并正常关闭，保存的降噪索引为 4，旧管线 ID、场景、采样和反弹设置均保留。
 
 从独立目录发布 win-x64 自包含版本，确认 PRI、三个 XBF 和 DXC 均存在。Debug、Release、集成探针及发布目录的 22 个 DXR 着色器文件和原生桥逐字节核对一致，均无光栅专用着色器。原生桥保留主面 RELAX、REBLUR 及光学双层入口，移除了光栅独立辐射降噪入口。
+
+最终纯版在上述设备执行了三组离屏检查，未报告 D3D12 Error 或 Corruption。
+
+- `--common-frame` 验证 NativeTAA 历史权重 0.89990234、响应与失效，SDR/HDR10 编码与 CPU 参考之差小于 0.0001。FSR 和 XeSS 均以 214×120 输入实际执行，另通过场景、相机、超分回退、失败导入和尺寸变更检查。
+- `--reblur-quality` 使用 Convergence 的 320×180 画面，2 SPP 累积 64 帧，按有效几何像素与独立的 512 SPP 线性 RGB 参考比较。原始末帧 RMSE 为 0.624711，REBLUR 末帧 RMSE 为 0.154340，输出与参考的能量比为 0.95737。引导、运镜与缩放、仅直射光和重置检查通过。这里比较末帧原始输入和时序降噪结果，两种 NRD 算法之间的比较见 [Bistro 对照](NRD.md)。
+- `--gpu-scene-cache` 的双消费者逐像素结果一致。验证了资源复用、独立可写描述符、尺寸变更、释放、取消、失败候选和设备隔离，最后租约归还后驻留场景数为 0。
