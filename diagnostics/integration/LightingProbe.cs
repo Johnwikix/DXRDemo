@@ -63,6 +63,63 @@ internal static class LightingProbe
         }
         Console.WriteLine($"Captured {mode}: ReSTIR={backend.RestirEnabled}, caustics={backend.CausticsEnabled}, photon builds={backend.PhotonBuildCount}, 640x400, 2 SPP, 10 bounces, frame={frames-1}, exposure=-2, NRD={nrd}, DLSSD={rr}.");
     }
+    // 不依赖 NGX。对照两种着色入口输出给 RR 的原始输入及 GPU 时间。
+    internal static void OpticalQueue()
+    {
+        using var layer = D3D12.D3D12GetDebugInterface<ID3D12Debug>();
+        layer.EnableDebugLayer();
+        using var device = DxrDevice.CreateDefault();
+        using var debug = device.Device.QueryInterface<ID3D12InfoQueue>();
+        using var backend = new DxrSceneBackend { CausticsEnabled = false };
+        backend.Initialize(device);
+        Require(backend.InlineTraversalActive, "Optical queue requires DXR Tier 1.1");
+        var scene = GlassReconstructionProbe.Fixture();
+        scene.Materials[2].Factors.Y = .02f;
+        scene.Materials[2].Transmission = new(1, 1.5f, 0, 0);
+        backend.SetScene(scene);
+        var view = CameraFrame.Look(new(0, 0, 3), -Vector3.UnitZ, 1.15f, .01f, 100);
+        foreach (var (width, height) in new[] { (383, 239), (640, 400) })
+        {
+            const int warmup = 4, measured = 17;
+            Float4[] Capture(bool compact)
+            {
+                using var raw = device.CreateTexture2D<Float4>(width, height);
+                using var normal = device.CreateTexture2D<Rgba32>(width, height);
+                using var surface = device.CreateTexture2D<Float4>(width, height);
+                using var guide = device.CreateTexture2D<Float4>(width, height);
+                using var signals = new PbrSignals(device, width, height);
+                backend.CompactOpticalPixels = compact;
+                double[] times = new double[measured];
+                for (int frame = 0; frame < warmup + measured; frame++)
+                {
+                    backend.Trace(view, frame, 1, 6, new(.23f, -.18f), 1, raw, normal, surface, guide, signals,
+                        rayReconstruction: true, reconstructionGuidesOnly: true);
+                    Require(backend.OpticalQueueActive == compact, "Optical queue selection failed");
+                    if (frame >= warmup) times[frame - warmup] = backend.TraceGpuMilliseconds;
+                }
+                Array.Sort(times);
+                Console.WriteLine($"{width}x{height} 1 SPP, depth 6, queue={compact}, trace GPU p50={times[measured / 2]} ms ({warmup}+{measured})");
+                return [.. raw.ToArray().Cast<Float4>(), .. surface.ToArray().Cast<Float4>(),
+                    .. guide.ToArray().Cast<Float4>(), .. signals.Albedo.ToArray().Cast<Float4>(),
+                    .. signals.SpecularGuide.ToArray().Cast<Float4>(), .. signals.Unfiltered.ToArray().Cast<Float4>()];
+            }
+            var single = Capture(false);
+            var queued = Capture(true);
+            Require(single.Take(width * height).Any(p => p.X > .1f), "Glass fixture produced no light");
+            for (int i = 0; i < single.Length; ++i)
+            {
+                if (!float.IsFinite(queued[i].LengthSquared()) || single[i] != queued[i])
+                    throw new InvalidOperationException($"RR guide mismatch {i / (width * height)}, pixel {i % (width * height)}: {single[i]} vs {queued[i]}");
+            }
+        }
+        for (ulong i = 0; i < debug.NumStoredMessages; ++i)
+        {
+            var message = debug.GetMessage(i);
+            Require(message.Severity is not (MessageSeverity.Error or MessageSeverity.Corruption), message.Description);
+        }
+        Console.WriteLine("PASS optical queue, six RR inputs matched exactly across resize, no D3D12 errors.");
+    }
+
     private static void Require(bool condition, string message) { if (!condition) throw new Exception(message); }
     internal static void Run()
     {

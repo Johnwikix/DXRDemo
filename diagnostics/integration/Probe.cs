@@ -30,6 +30,7 @@ if (args.Contains("--sr-detail") || args.Contains("--sr-mips") || args.Contains(
 if (args.Contains("--temporal-scene")) { DxrDevice.TryActivateAgilityRuntime(); await TemporalSceneProbe.Run(args); return; }
 if (args.Contains("--offline")) { DxrDevice.TryActivateAgilityRuntime(); await OfflineProbe.Run(args); return; }
 if (args.Contains("--lighting-scene")) { await LightingProbe.SceneAblation(args.SkipWhile(a => a != "--lighting-scene").Skip(1).FirstOrDefault() ?? "baseline"); return; }
+if (args.Contains("--optical-queue")) { LightingProbe.OpticalQueue(); return; }
 if (args.Contains("--lighting")) { LightingProbe.Run(); return; }
 if (args.Contains("--glass-edge")) { GlassTemporalProbe.Edge(); return; }
 if (args.Contains("--glass-sr")) { GlassReconstructionProbe.Run(); return; }
