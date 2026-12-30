@@ -28,7 +28,7 @@ internal static unsafe class ReconstructionProbe
         using var renderer = new SceneRenderer { DeferCapabilities = true };
         renderer.Initialize(device);
         var service = renderer.Reconstruction;
-        using var resolve = new PathTracingResolve(device, service, renderer.Display);
+        using var resolve = new PathTracingResolve(device, service, renderer.Display) { PreferRadiance = true };
         renderer.Activate(resolve);
         void Configure(ReconstructionMode mode) => resolve.Configure(mode, 67, 384, 216);
         Configure(ReconstructionMode.Off);
@@ -69,6 +69,19 @@ internal static unsafe class ReconstructionProbe
         }
         uint expected = NativeReconstruction.Capabilities(device.Device.NativePointer);
         Require(expected == snapshot.Capabilities, "分批探测与全量能力不一致。");
+        if (args.Contains("--check-radiance"))
+        {
+            foreach (bool reblur in new[] { false, true })
+            {
+                resolve.Configure(ReconstructionMode.Off, 67, 384, 216, nrd: true, pbr: true, reblur: reblur);
+                Require(resolve.Status.NrdActive && resolve.Status.ReblurActive == reblur &&
+                    resolve.RadianceActive == !legacy && resolve.HistoryReset, resolve.Status.Message);
+                resolve.Configure(ReconstructionMode.Fsr, 67, 384, 216, nrd: true, pbr: true, reblur: reblur);
+                Require(resolve.Active == ReconstructionMode.Fsr && resolve.Status.NrdActive && !resolve.RadianceActive &&
+                    resolve.Status.ReblurActive == reblur && resolve.HistoryReset, resolve.Status.Message);
+            }
+            Console.WriteLine("PASS: native RELAX/REBLUR signal selection, FSR SH and history resets.");
+        }
         using var fresh = new SceneRenderer { DeferCapabilities = true };
         fresh.RequestCapabilities();
         fresh.Initialize(device);

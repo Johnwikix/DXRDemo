@@ -222,9 +222,9 @@ struct NrdContext {
     void Initialize(ID3D12Device* gpu, uint32_t w, uint32_t h, nrd::Denoiser kind = nrd::Denoiser::RELAX_DIFFUSE,
         NrdContext* opticalPeer = nullptr) {
         device = gpu; width = w; height = h;
-        reblur = kind == nrd::Denoiser::REBLUR_DIFFUSE_SPECULAR_SH;
-        sh = reblur || kind == nrd::Denoiser::RELAX_DIFFUSE_SPECULAR_SH;
-        combined = sh || kind == nrd::Denoiser::RELAX_DIFFUSE_SPECULAR;
+        sh = kind == nrd::Denoiser::REBLUR_DIFFUSE_SPECULAR_SH || kind == nrd::Denoiser::RELAX_DIFFUSE_SPECULAR_SH;
+        reblur = kind == nrd::Denoiser::REBLUR_DIFFUSE_SPECULAR_SH || kind == nrd::Denoiser::REBLUR_DIFFUSE_SPECULAR;
+        combined = sh || reblur || kind == nrd::Denoiser::RELAX_DIFFUSE_SPECULAR;
         nrd::DenoiserDesc denoiser{denoiserId, kind};
         nrd::InstanceCreationDesc creation{}; creation.denoisers = &denoiser; creation.denoisersNum = 1;
         Check(api.create(creation, instance), "Create NRD instance");
@@ -406,6 +406,11 @@ API int NrdCreatePbr(ID3D12Device* device, uint32_t width, uint32_t height, NrdC
 }
 API int NrdCreateReblur(ID3D12Device* device, uint32_t width, uint32_t height, NrdContext** output) noexcept {
     return CreatePbr(device, width, height, output, nrd::Denoiser::REBLUR_DIFFUSE_SPECULAR_SH);
+}
+API int NrdCreatePbrRadiance(ID3D12Device* device, uint32_t width, uint32_t height, uint32_t reblur,
+    NrdContext** output) noexcept {
+    return CreatePbr(device, width, height, output,
+        reblur ? nrd::Denoiser::REBLUR_DIFFUSE_SPECULAR : nrd::Denoiser::RELAX_DIFFUSE_SPECULAR);
 }
 API int NrdCreateOpticalPair(ID3D12Device* device, uint32_t width, uint32_t height,
     NrdContext** reflection, NrdContext** transmission) noexcept {
