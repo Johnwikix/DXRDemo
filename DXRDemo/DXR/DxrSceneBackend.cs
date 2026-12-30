@@ -48,9 +48,11 @@ internal sealed unsafe partial class DxrSceneBackend : IDisposable, ISceneUpload
     private const int ReservoirStride = 64, PhotonStride = 64, PhotonCount = 131072, PhotonGridSize = 65536;
     // OpticalHit 与 SceneTrace.hlsl 保持一致。队列首项保存计数。
     private const int OpticalStride = 24;
+    private const ulong OpticalQueueLimit = 256UL * 1024 * 1024;
     private ID3D12Resource? _opticalQueue;
     private bool _opticalAllocationFailed;
-    internal bool CompactOpticalPixels { get; set; } = true;
+    internal bool CompactOpticalPixels { get; set; } =
+        Environment.GetEnvironmentVariable("DXR_COMPACT_OPTICAL_PIXELS") != "0";
     internal bool OpticalQueueActive { get; private set; }
     private readonly ID3D12Resource?[] _reservoirs = new ID3D12Resource?[2];
     private ID3D12Resource _photons = null!, _photonGrid = null!, _lightingTable = null!;
@@ -203,11 +205,14 @@ internal sealed unsafe partial class DxrSceneBackend : IDisposable, ISceneUpload
         try
         {
             ulong bytes = checked(((ulong)width * (ulong)height + 1) * OpticalStride);
+            // 可容纳原生 4K 输入。大于预算的帧不尝试提交巨型资源。
+            if (bytes > OpticalQueueLimit) return false;
             _opticalQueue = DxrResources.CreateDefaultBuffer(_gpu.Device, bytes,
                 ResourceFlags.AllowUnorderedAccess, ResourceStates.UnorderedAccess);
             return true;
         }
-        catch (SharpGenException error) when (unchecked((uint)error.ResultCode.Code) == 0x8007000E)
+        catch (Exception error) when (error is OutOfMemoryException ||
+            error is SharpGenException native && unchecked((uint)native.ResultCode.Code) == 0x8007000E)
         {
             // 可选队列显存不足时继续使用原来的完整着色器，等尺寸变化后再尝试。
             _opticalAllocationFailed = true;
@@ -305,6 +310,12 @@ internal sealed unsafe partial class DxrSceneBackend : IDisposable, ISceneUpload
         OpticalQueueActive = CompactOpticalPixels && scene.HasTransmission && InlineTraversalActive && !SerActive && samples == 1 &&
             rayReconstruction && compactGuides && !optixGuides && !ReferenceMode && ShaderLibraryFile == "SceneTrace.hlsl" &&
             PrepareOpticalQueue(raw.Width, raw.Height);
+        // 上一帧的提交在 End 内已完成。切换场景或重建模式时归还队列。
+        if (!OpticalQueueActive && _opticalQueue != null)
+        {
+            _opticalQueue.Dispose();
+            _opticalQueue = null;
+        }
         Constants data = new() { Origin = new(camera.Origin, camera.Near), Forward = new(camera.Forward, MathF.Tan(camera.VerticalFov * .5f)),
             Right = new(camera.Right, camera.Far), Up = new(camera.Up, 0), Size = new(raw.Width, raw.Height, jitter.X, jitter.Y),
             Control = new(samples, bounces, frame, scene.Asset.Lights.Length), Environment = new(environment, scene.EmitterCount, scene.EmitterPower,
