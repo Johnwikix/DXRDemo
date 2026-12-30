@@ -107,6 +107,8 @@ A real-time DirectX 12 raytracing demo built on WinUI 3. The full DXR pipeline i
 
 ## 构建与运行 Build & Run
 
+路径追踪还可通过进程变量 `DXR_SHARC_INCLUDE_DIR` 指向本机 NVIDIA SHaRC 1.8.3 头文件目录，启用 [SHaRC 辐射缓存](docs/SHARC.md)。默认关闭，未安装 SDK 时可直接构建和运行。该近似缓存会改变间接光采样，启动后可用 `--sharc-active` 集成探针核实实际命中。
+
 ```bash
 # Debug
 dotnet build DXRDemo/DXRDemo.csproj -p:Platform=x64 -p:Configuration=Debug
