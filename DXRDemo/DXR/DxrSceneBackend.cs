@@ -13,7 +13,7 @@ using Float4 = System.Numerics.Vector4;
 namespace DXRDemo.DXR;
 
 /// <summary>Traces indexed, instanced PBR scenes with explicitly maintained DXR shaders.</summary>
-internal sealed unsafe class DxrSceneBackend : IDisposable, ISceneUploader
+internal sealed unsafe partial class DxrSceneBackend : IDisposable, ISceneUploader
 {
     private const int MaxTextures = GpuSceneCache.MaxTextures, OutputCount = 22;
     // 位号对应输出描述符顺序。所有模式都输出颜色、几何与 reactive。
@@ -86,7 +86,7 @@ internal sealed unsafe class DxrSceneBackend : IDisposable, ISceneUploader
     {
         public Vector4 Origin, Forward, Right, Up, Size, Control, Environment, Limits, SunDirection, SunRadiance;
         public Vector4 PreviousOrigin, PreviousForward, PreviousRight, PreviousUp, PreviousSize;
-        public Vector4 Lighting, CausticBounds, CausticSettings, PathSettings, EnvironmentMap;
+        public Vector4 Lighting, CausticBounds, CausticSettings, PathSettings, EnvironmentMap, RadianceSettings;
     }
     internal void Initialize(DxrDevice device)
     {
@@ -106,20 +106,29 @@ internal sealed unsafe class DxrSceneBackend : IDisposable, ISceneUploader
         for (uint i = 9; i < 13; i++) parameters.Add(new(RootParameterType.UnorderedAccessView, new RootDescriptor1(i, 0), ShaderVisibility.All));
         parameters.Add(new(RootParameterType.ShaderResourceView, new RootDescriptor1(7, 0), ShaderVisibility.All));
         parameters.Add(new(RootParameterType.UnorderedAccessView, new RootDescriptor1(26, 0), ShaderVisibility.All));
+        for (uint i = 27; i <= 30; i++)
+            parameters.Add(new(RootParameterType.UnorderedAccessView, new RootDescriptor1(i, 0), ShaderVisibility.All));
         _root = _gpu.Device.CreateRootSignature(new RootSignatureDescription1(RootSignatureFlags.None, parameters.ToArray())); _owned.Add(_root);
         InitializePipeline();
         _owned.Add(_pipeline);
         using (var props = _pipeline.QueryInterface<ID3D12StateObjectProperties>())
         {
             _table.Build(_gpu.Device, props);
-            _lightingTable = DxrResources.CreateUploadBuffer(_gpu.Device, 384); _owned.Add(_lightingTable);
-            void* records; _lightingTable.Map(0, null, &records).CheckError(); NativeMemory.Clear(records, 384);
+            uint tableBytes = SharcActive ? 576u : 384u;
+            _lightingTable = DxrResources.CreateUploadBuffer(_gpu.Device, tableBytes); _owned.Add(_lightingTable);
+            void* records; _lightingTable.Map(0, null, &records).CheckError(); NativeMemory.Clear(records, tableBytes);
             NativeMemory.Copy((void*)props.GetShaderIdentifier("ClearPhotonGrid"), records, 32);
             NativeMemory.Copy((void*)props.GetShaderIdentifier("PhotonGen"), (byte*)records + 64, 32);
             NativeMemory.Copy((void*)props.GetShaderIdentifier("TransparentRayGen"), (byte*)records + 128, 32);
             NativeMemory.Copy((void*)props.GetShaderIdentifier("ResetOpticalQueue"), (byte*)records + 192, 32);
             NativeMemory.Copy((void*)props.GetShaderIdentifier("SolidRrRayGen"), (byte*)records + 256, 32);
             NativeMemory.Copy((void*)props.GetShaderIdentifier("OpticalRrRayGen"), (byte*)records + 320, 32);
+            if (SharcActive)
+            {
+                NativeMemory.Copy((void*)props.GetShaderIdentifier("ClearRadianceGrid"), (byte*)records + 384, 32);
+                NativeMemory.Copy((void*)props.GetShaderIdentifier("UpdateRadianceGrid"), (byte*)records + 448, 32);
+                NativeMemory.Copy((void*)props.GetShaderIdentifier("ResolveRadianceGrid"), (byte*)records + 512, 32);
+            }
             _lightingTable.Unmap(0);
         }
         _constants = DxrResources.CreateUploadBuffer(_gpu.Device, 512); _owned.Add(_constants);
@@ -142,6 +151,7 @@ internal sealed unsafe class DxrSceneBackend : IDisposable, ISceneUploader
     {
         bool inline = UseInlineTraversal && _gpu.SupportsInlineRayTracing && _gpu.HighestShaderModel >= ShaderModel.Model6_5;
         bool model69 = _gpu.SupportsShaderModel69;
+        if (TryInitializeSharc(inline, model69)) return;
         if (inline && model69 && ReorderThreads && TryBuildPipeline(model69: true, inline: true, reorder: true)) return;
         if (model69 && TryBuildPipeline(model69: true, inline, reorder: false)) return;
         if (inline && TryBuildPipeline(model69: false, inline: true, reorder: false)) return;
@@ -168,16 +178,21 @@ internal sealed unsafe class DxrSceneBackend : IDisposable, ISceneUploader
         }
     }
 
-    private void BuildPipeline(bool model69, bool inline, bool reorder)
+    private void BuildPipeline(bool model69, bool inline, bool reorder, string? sharcDirectory = null)
     {
         using var compiler = new DxrShaderCompiler();
-        compiler.CompileLibrary(Path.Combine(AppContext.BaseDirectory, "Shaders", "DXR", ShaderLibraryFile), model69, inline, reorder);
+        string source = Path.Combine(AppContext.BaseDirectory, "Shaders", "DXR", ShaderLibraryFile);
+        if (sharcDirectory != null) compiler.CompileSharcLibrary(source, model69, sharcDirectory);
+        else compiler.CompileLibrary(source, model69, inline, reorder);
+        ExportDescription[] exports = [new("RayGen"), new("TransparentRayGen"),
+            new("ResetOpticalQueue"), new("SolidRrRayGen"), new("OpticalRrRayGen"), new("PhotonGen"), new("ClearPhotonGrid"), new("ClosestHit"), new("AnyHit"), new("Miss")];
+        if (sharcDirectory != null)
+            exports = [.. exports, new("ClearRadianceGrid"), new("UpdateRadianceGrid"), new("ResolveRadianceGrid")];
         _pipeline = _gpu.Device.CreateStateObject<ID3D12StateObject>(new StateObjectDescription(StateObjectType.RaytracingPipeline,
-        [new(new DxilLibraryDescription(compiler.DxilBytes, [new("RayGen"), new("TransparentRayGen"),
-            new("ResetOpticalQueue"), new("SolidRrRayGen"), new("OpticalRrRayGen"), new("PhotonGen"), new("ClearPhotonGrid"), new("ClosestHit"), new("AnyHit"), new("Miss")])),
+        [new(new DxilLibraryDescription(compiler.DxilBytes, exports)),
          new(new HitGroupDescription("HitGroup_Sphere", HitGroupType.Triangles, anyHitShaderImport: "AnyHit", closestHitShaderImport: "ClosestHit")),
          new(new GlobalRootSignature(_root)), new(new RaytracingPipelineConfig(1)), new(new RaytracingShaderConfig(28, 8))]));
-        ActualShaderModel = (model69 ? ShaderModel.Model6_9 : ShaderModel.Model6_5).ToString();
+        ActualShaderModel = (model69 ? ShaderModel.Model6_9 : sharcDirectory != null ? ShaderModel.Model6_6 : ShaderModel.Model6_5).ToString();
         InlineTraversalActive = inline;
         SerActive = reorder;
     }
@@ -313,6 +328,11 @@ internal sealed unsafe class DxrSceneBackend : IDisposable, ISceneUploader
             data.CausticSettings == _previous.CausticSettings && data.Forward.W == _previous.Forward.W &&
             Vector3.Dot(camera.Forward, new(_previous.Forward.X, _previous.Forward.Y, _previous.Forward.Z)) > .9f &&
             Vector3.Distance(camera.Origin, new(_previous.Origin.X, _previous.Origin.Y, _previous.Origin.Z)) < data.Limits.Y * .1f;
+        if (SharcActive && !ReferenceMode && bounces > 1)
+        {
+            int step = Math.Max(6, Math.Max((raw.Width + 319) / 320, (raw.Height + 179) / 180));
+            data.RadianceSettings = new(step, RadianceCapacity, CollectSharcStatistics ? 1 : 0, 0);
+        }
         data.Lighting.Y = compatible ? 1 : 0;
         void* pointer; _constants.Map(0, null, &pointer).CheckError(); *(Constants*)pointer = data; _constants.Unmap(0);
         Begin(); var cmd = _gpu.CommandList;
@@ -344,6 +364,7 @@ internal sealed unsafe class DxrSceneBackend : IDisposable, ISceneUploader
             cmd.ResourceBarrierUnorderedAccessView(_photons); cmd.ResourceBarrierUnorderedAccessView(_photonGrid);
         }
         _traceTimer!.Begin(cmd);
+        RecordSharc(cmd, data, !compatible);
         if (OpticalQueueActive)
         {
             cmd.SetComputeRootUnorderedAccessView(15, _opticalQueue!.GPUVirtualAddress);
@@ -405,6 +426,7 @@ internal sealed unsafe class DxrSceneBackend : IDisposable, ISceneUploader
         cmd.SetComputeRootUnorderedAccessView(11, _reservoirs[1 - _reservoirWrite]!.GPUVirtualAddress);
         cmd.SetComputeRootUnorderedAccessView(12, _photons.GPUVirtualAddress); cmd.SetComputeRootUnorderedAccessView(13, _photonGrid.GPUVirtualAddress);
         cmd.SetPipelineState1(_pipeline);
+        _sharc?.Bind(cmd);
         cmd.DispatchRays(new(new(_lightingTable.GPUVirtualAddress + 128, 64), new(_table.Buffer.GPUVirtualAddress + 64, 64, 64),
             new(_table.Buffer.GPUVirtualAddress + 128, 64, 64), default, (uint)_reservoirWidth, (uint)_reservoirHeight, 1));
         cmd.ResourceBarrierUnorderedAccessView(output); cmd.ResourceBarrierUnorderedAccessView(_outputs[11]!);
