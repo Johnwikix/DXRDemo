@@ -36,6 +36,7 @@ if (args.Contains("--scene")) { await SceneProbe.Run(args.SkipWhile(a => a != "-
 if (args.Contains("--scene-preview")) { await SceneProbe.Preview(args.SkipWhile(a => a != "--scene-preview").Skip(1).First()); return; }
 if (args.Contains("--glass")) { await SceneProbe.Glass(args.SkipWhile(a => a != "--glass").Skip(1).First()); return; }
 if (args.Contains("--reblur-quality")) { ReconstructionProbe.RunReblurQuality(); return; }
+if (args.Contains("--sr-capabilities")) { DxrDevice.TryActivateAgilityRuntime(); ReconstructionProbe.Capabilities(args); return; }
 if (args.Contains("--sr")) { ReconstructionProbe.Run(); return; }
 if (args.Contains("--nrd-missing")) { ReconstructionProbe.Run(true); return; }
 

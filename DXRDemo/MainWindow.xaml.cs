@@ -108,6 +108,11 @@ public sealed partial class MainWindow : WindowEx
         // Create the GPU device and shader panel
         _device.Initialize(requireRayTracing: false);
         _factory = new ShaderFactory();
+        _settings.Activated += (_, args) =>
+        {
+            if (!_disposed && args.WindowActivationState != WindowActivationState.Deactivated)
+                _factory.RequestReconstructionCapabilities();
+        };
 
         _shaderPanel = new HdrShaderPanel(_device);
         PanelHost.Children.Add(_shaderPanel);

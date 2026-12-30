@@ -11,6 +11,9 @@ public sealed class SceneRenderer : IDisposable
     private readonly object _gate = new();
     private object? _active;
     private bool _initialized, _disposed;
+    private volatile bool _capabilitiesRequested;
+    internal bool DeferCapabilities { get; init; }
+    internal void RequestCapabilities() => _capabilitiesRequested = true;
     private GpuInterval? _timer;
     internal ReconstructionService Reconstruction { get; private set; } = null!;
     internal DisplayOutput Display { get; private set; } = null!;
@@ -36,7 +39,7 @@ public sealed class SceneRenderer : IDisposable
             try
             {
                 _gpu.Initialize(device.Device, requireRayTracing: false);
-                Reconstruction = new(device);
+                Reconstruction = new(device, DeferCapabilities);
                 Display = new(device);
                 _timer = new(_gpu);
                 _initialized = true;
@@ -46,6 +49,12 @@ public sealed class SceneRenderer : IDisposable
     }
     internal bool Activate(object pipeline)
     {
+        // 两种入口都在每个有效帧开始时调用。UI 只发出请求，绝不在窗口线程访问 SDK。
+        if (_capabilitiesRequested)
+        {
+            _capabilitiesRequested = false;
+            Reconstruction.CompleteCapabilities();
+        }
         if (ReferenceEquals(_active, pipeline))
             return false;
         _active = pipeline;

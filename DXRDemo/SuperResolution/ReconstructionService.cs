@@ -11,8 +11,12 @@ namespace DXRDemo.SuperResolution;
 internal sealed unsafe class ReconstructionService : IDisposable
 {
     private readonly DxrDevice _gpu = new();
-    private readonly uint _capabilities;
-    private readonly string _availability = "";
+    private const uint FsrMask = 1u << (int)ReconstructionMode.Fsr;
+    private const uint NgxMask = (1u << (int)ReconstructionMode.Dlss) | (1u << (int)ReconstructionMode.DlssRayReconstruction);
+    internal const uint AllProviders = FsrMask | NgxMask | (1u << (int)ReconstructionMode.XeSS);
+    internal uint ProbedProviders { get; private set; }
+    private uint _capabilities;
+    private string _availability = "";
     private readonly List<IDisposable> _sized = [];
     private ComputePass? _sdkDepth, _taa;
     private ID3D12Resource? _constants, _depth, _output;
@@ -32,23 +36,49 @@ internal sealed unsafe class ReconstructionService : IDisposable
     internal ID3D12Resource Output => _output ?? throw new InvalidOperationException("重建尚未配置。");
     internal bool HasVendorContext => _context != 0;
 
-    internal ReconstructionService(DxrDevice device)
+    internal ReconstructionService(DxrDevice device, bool deferCapabilities = false)
     {
         try
         {
             _gpu.Initialize(device.Device, requireRayTracing: false);
         }
         catch { _gpu.Dispose(); throw; }
+        Status = new(0, ReconstructionMode.Off, ReconstructionMode.Off, 0, 0, 0, 0, "原生分辨率");
+        if (!deferCapabilities) CompleteCapabilities();
+    }
+
+    // 仅在此设备的渲染线程执行。能力快照变更不重建上下文，也不清空历史。
+    internal void CompleteCapabilities() => ProbeCapabilities(AllProviders);
+
+    private void ProbeCapabilities(uint requested)
+    {
+        uint missing = requested & AllProviders & ~ProbedProviders;
+        if (missing == 0) return;
         try
         {
-            _capabilities = NativeReconstruction.Capabilities(_gpu.Device.NativePointer);
-            _availability = Marshal.PtrToStringUTF8(NativeReconstruction.FsrDiagnostic()) ?? "";
+            uint available;
+            try
+            {
+                available = NativeReconstruction.CapabilitiesMasked(_gpu.Device.NativePointer, missing);
+            }
+            catch (EntryPointNotFoundException)
+            {
+                // 旧版桥只提供全量查询。同步标记所有已探测位，后续不重复初始化 SDK。
+                available = NativeReconstruction.Capabilities(_gpu.Device.NativePointer);
+                missing = AllProviders;
+            }
+            _capabilities |= available & missing;
+            if ((missing & FsrMask) != 0)
+                _availability = Marshal.PtrToStringUTF8(NativeReconstruction.FsrDiagnostic()) ?? "";
         }
         catch (Exception e) when (e is DllNotFoundException or EntryPointNotFoundException or BadImageFormatException)
         {
             _availability = "超分 SDK 未安装或架构不匹配。";
+            missing = AllProviders;
         }
-        Status = new(_capabilities, ReconstructionMode.Off, ReconstructionMode.Off, 0, 0, 0, 0, "原生分辨率");
+        ProbedProviders |= missing;
+        if (Status.Capabilities != _capabilities)
+            Status = Status with { Capabilities = _capabilities };
     }
 
     internal void Configure(ReconstructionMode requested, int scale, int width, int height, bool allowRr, bool nativeTaa = false)
@@ -62,6 +92,10 @@ internal sealed unsafe class ReconstructionService : IDisposable
         ConfigurationVersion++;
         ReleaseSizeResources();
         Reset();
+        // DLSS SR 和 RR 共用 NGX，首次查询就缓存两项，避免后续查询关闭正在使用的 NGX 会话。
+        if (requested != ReconstructionMode.Off)
+            ProbeCapabilities(requested is ReconstructionMode.Dlss or ReconstructionMode.DlssRayReconstruction
+                ? NgxMask : 1u << (int)requested);
         ReconstructionMode active = requested;
         string message = "";
         if (active == ReconstructionMode.DlssRayReconstruction && !allowRr)

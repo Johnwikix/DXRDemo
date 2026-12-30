@@ -176,31 +176,45 @@ static bool InitFsr(Context& context)
     return false;
 }
 
+API uint32_t ReconstructionCapabilitiesMasked(ID3D12Device* device, uint32_t probeMask) noexcept
+{
+    if (!device || !probeMask) return 0;
+    uint32_t bits = 0;
+    if (probeMask & (1u << 3))
+    {
+        try
+        {
+            Context x; x.device = device;
+            x.library = Load(L"libxess.dll");
+            if (x.library)
+            {
+                x.xessDestroy = Symbol<decltype(x.xessDestroy)>(x.library, "xessDestroyContext");
+                auto create = Symbol<decltype(&xessD3D12CreateContext)>(x.library, "xessD3D12CreateContext");
+                if (create(device, &x.xess) >= 0) bits |= 1u << 3;
+            }
+        } catch (...) {}
+    }
+    if (probeMask & (1u << 4))
+    {
+        try { Context f; f.device = device; if (InitFsr(f)) bits |= 1u << 4; } catch (...) {}
+    }
+    if (probeMask & ((1u << 5) | (1u << 6)))
+    {
+        try
+        {
+            Context n; n.device = device;
+            if (InitNgx(n)) bits |= 1u << 5;
+            int available = 0;
+            if (n.parameters && NVSDK_NGX_SUCCEED(n.parameters->Get(NVSDK_NGX_Parameter_SuperSamplingDenoising_Available, &available)) && available)
+                bits |= 1u << 6;
+        } catch (...) {}
+    }
+    return bits & probeMask;
+}
+
 API uint32_t ReconstructionCapabilities(ID3D12Device* device) noexcept
 {
-    if (!device) return 0;
-    uint32_t bits = 0;
-    try
-    {
-        Context x; x.device = device;
-        x.library = Load(L"libxess.dll");
-        if (x.library)
-        {
-            x.xessDestroy = Symbol<decltype(x.xessDestroy)>(x.library, "xessDestroyContext");
-            auto create = Symbol<decltype(&xessD3D12CreateContext)>(x.library, "xessD3D12CreateContext");
-            if (create(device, &x.xess) >= 0) bits |= 1u << 3;
-        }
-    } catch (...) {}
-    try { Context f; f.device = device; if (InitFsr(f)) bits |= 1u << 4; } catch (...) {}
-    try
-    {
-        Context n; n.device = device;
-        if (InitNgx(n)) bits |= 1u << 5;
-        int available = 0;
-        if (n.parameters && NVSDK_NGX_SUCCEED(n.parameters->Get(NVSDK_NGX_Parameter_SuperSamplingDenoising_Available, &available)) && available)
-            bits |= 1u << 6;
-    } catch (...) {}
-    return bits;
+    return ReconstructionCapabilitiesMasked(device, (1u << 3) | (1u << 4) | (1u << 5) | (1u << 6));
 }
 
 // V2: the host owns the exact input size; quality enums are internal SDK initialization hints.

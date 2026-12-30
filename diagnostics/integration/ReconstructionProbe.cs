@@ -2,6 +2,7 @@ using DXRDemo.Camera;
 using DXRDemo.DXR;
 using DXRDemo.Hdr;
 using DXRDemo.Scene;
+using DXRDemo.Rendering;
 using DXRDemo.Shaders.RayTrace;
 using DXRDemo.SuperResolution;
 using System.Runtime.InteropServices;
@@ -15,6 +16,69 @@ using Float4 = System.Numerics.Vector4;
 /// <summary>Exercises actual vendor dispatch, shared texture states and temporal camera guides without a window.</summary>
 internal static unsafe class ReconstructionProbe
 {
+    internal static void Capabilities(string[] args)
+    {
+        bool legacy = args.Contains("--legacy-bridge"), absent = args.Contains("--missing-bridge");
+        using var layer = D3D12.D3D12GetDebugInterface<ID3D12Debug>();
+        layer.EnableDebugLayer();
+        using var device = DxrDevice.CreateDefault();
+        using var debug = device.Device.QueryInterface<ID3D12InfoQueue>();
+        const uint fsr = 1u << (int)ReconstructionMode.Fsr;
+        const uint all = ReconstructionService.AllProviders;
+        using var renderer = new SceneRenderer { DeferCapabilities = true };
+        renderer.Initialize(device);
+        var service = renderer.Reconstruction;
+        using var resolve = new PathTracingResolve(device, service, renderer.Display);
+        renderer.Activate(resolve);
+        void Configure(ReconstructionMode mode) => resolve.Configure(mode, 67, 384, 216);
+        Configure(ReconstructionMode.Off);
+        Require(service.ProbedProviders == 0 && service.Status.Capabilities == 0 && !service.HasVendorContext,
+            "原生分辨率启动时提前探测了超分供应商。");
+        // 模拟保存的超分选择先于首次打开设置生效。
+        Configure(ReconstructionMode.Fsr);
+        if (absent)
+        {
+            Require(!service.HasVendorContext && service.ProbedProviders == all && resolve.Status.Capabilities == 0 &&
+                resolve.Active == ReconstructionMode.Off, "原生桥缺失时没有回退。");
+            VerifyDebug(debug);
+            Console.WriteLine("PASS: no SDK probe at native startup, missing bridge fallback.");
+            return;
+        }
+        Require(service.ProbedProviders == (legacy ? all : fsr) && resolve.Active == ReconstructionMode.Fsr &&
+            service.HasVendorContext && resolve.Status.Supports(ReconstructionMode.Fsr), "持久化 FSR 的按需探测失败。");
+        uint initial = service.ProbedProviders;
+        int version = service.ConfigurationVersion;
+        var output = resolve.LinearOutput;
+        renderer.RequestCapabilities();
+        Require(!renderer.Activate(resolve), "能力查询切换了管线。");
+        Configure(ReconstructionMode.Fsr);
+        var snapshot = resolve.Status;
+        Require(service.ProbedProviders == all && service.ConfigurationVersion == version && ReferenceEquals(output, resolve.LinearOutput) &&
+            snapshot.Active == ReconstructionMode.Fsr && snapshot.Capabilities == service.Status.Capabilities, "补齐能力时重建了资源或未发布能力。");
+        renderer.RequestCapabilities();
+        renderer.Activate(resolve);
+        Configure(ReconstructionMode.Fsr);
+        Require(ReferenceEquals(snapshot, resolve.Status), "重复打开设置改变了状态快照。");
+        Configure(ReconstructionMode.Off);
+        Require(!service.HasVendorContext && service.Status.Capabilities == snapshot.Capabilities, "切回原生分辨率丢失已知能力。");
+        if (!legacy)
+        {
+            nint native = device.Device.NativePointer;
+            Require(NativeReconstruction.CapabilitiesMasked(native, 0) == 0 &&
+                NativeReconstruction.CapabilitiesMasked(native, fsr) == fsr, "原生掩码未隔离供应商。");
+        }
+        uint expected = NativeReconstruction.Capabilities(device.Device.NativePointer);
+        Require(expected == snapshot.Capabilities, "分批探测与全量能力不一致。");
+        using var fresh = new SceneRenderer { DeferCapabilities = true };
+        fresh.RequestCapabilities();
+        fresh.Initialize(device);
+        Require(fresh.Reconstruction.ProbedProviders == 0, "新实例继承了旧的探测状态。");
+        fresh.Activate(fresh);
+        Require(fresh.Reconstruction.Status.Capabilities == expected, "首帧前的设置请求未被处理。");
+        VerifyDebug(debug);
+        Console.WriteLine($"PASS: startup=0x0, FSR probed=0x{initial:X}, completed=0x{service.ProbedProviders:X}, available=0x{expected:X}, legacy={legacy}.");
+    }
+
     internal static void Run(bool missingNrd = false)
     {
         using var debug = D3D12.D3D12GetDebugInterface<ID3D12Debug>();
