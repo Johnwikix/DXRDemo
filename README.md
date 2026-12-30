@@ -59,7 +59,7 @@ A real-time DirectX 12 raytracing demo built on WinUI 3. The full DXR pipeline i
 
 - **降噪**可选择关闭、时间累积、NVIDIA NRD · RELAX、OptiX 或 [NVIDIA NRD · REBLUR](docs/NRD.md)。路径追踪的默认降噪仍为 RELAX。两种 NRD 主表面模式均使用官方漫反射与镜面反射 SH 管线，先进行材质去调制，再做 SG resolve 和超分前的 re-jittering。平滑玻璃反射与透射继续各用独立的 RELAX 历史，最后合成。
 - **时间累积收敛**：静止时按每像素 64 位历史计数进行无固定帧数上限、无邻域裁剪的运行均值，历史被拒绝的像素从 1 重新计数。运动时保留 32 帧上限和邻域裁剪以控制拖影，镜头停止后继续累积。NRD 仍使用自身静止 30 / 运动 8 帧的自适应历史，并非无限样本参考累积器。无上限只保证可以继续求均值；Bistro 的 1-SPP 重尾路径噪声仍可能需要远超数百帧才能收敛，不能据此承诺实时画质接近干净参考。
-- **超分辨率 / 光线重建**：原生分辨率、AMD FSR 3.1、Intel XeSS、NVIDIA DLSS SR、**NVIDIA DLSS Ray Reconstruction（DLSSD，已在 RTX 上完成运行验证）**；统一 **1–100% 渲染比例**滑块（默认 67%）；不支持的算法在 UI 中禁用；初始化失败显示具体回退原因
+- **超分辨率 / 光线重建**：原生分辨率、AMD FSR 3.1、Intel XeSS、NVIDIA DLSS SR、**NVIDIA DLSS Ray Reconstruction（DLSSD，已在 RTX 上完成运行验证）**；统一 **1–100% 渲染比例**滑块（默认 50%）；不支持的算法在 UI 中禁用；初始化失败显示具体回退原因
 - NR 与 NRD 正交：可单独开 NRD、可与 FSR/XeSS/DLSS SR 组合；启用 DLSSD 时旁路 NRD 和常规降噪
 
 ### UI 与相机
@@ -119,6 +119,8 @@ dotnet build DXRDemo/DXRDemo.csproj -p:Platform=x64 -p:Configuration=Debug
 dotnet build DXRDemo/DXRDemo.csproj -p:Platform=x64 -p:Configuration=Release
 ```
 
+在两个分支之间切换时，请给各分支使用不同的 `OutputPath`、`IntermediateOutputPath` 和 `PublishDir`，避免混用旧程序与着色器。部署时保留整个发布目录，包括 PRI、XBF、DXC、场景和原生依赖。
+
 生成产物：`bin\x64\{Debug|Release}\net11.0-windows10.0.22621.0\DXRDemo.exe`，同级还有 `dxc.exe / dxcompiler.dll / dxil.dll` 和打包的 `Assets\Models\` 场景资源。
 
 仓库的 `global.json` 选择已安装的 .NET 11 稳定 SDK。Debug 和 Release 必须分别构建；确认构建成功后再运行对应目录的程序，避免运行残留的旧产物。
@@ -153,8 +155,8 @@ dotnet build DXRDemo/DXRDemo.csproj -p:Platform=x64 -p:Configuration=Release
 - **场景模型**：RTXPT Kitchen / Bistro 街角 / Convergence Test / 雨后便利店 / 当前已导入的 GLB
 - **降噪**可选关闭 / 时间累积 / NRD · RELAX / OptiX / NRD · REBLUR
 - **超分辨率 / 光线重建**：关闭 / FSR 3.1 / XeSS / DLSS / DLSSD；不支持的算法自动禁用
-- **SR 渲染比例**：1–100% 滑块（默认 67%，200 ms 防抖）
-- **每像素采样 SPP**：1–16（默认 2）
+- **SR 渲染比例**：1–100% 滑块（默认 50%，200 ms 防抖）
+- **每像素采样 SPP**：1–16（默认 1）
 - **最大反弹次数**：1–32（默认 10）
 - **重置相机**、**自由相机速度**、**环境光强度**、**仅使用模型光照**（关外加天光/太阳，留模型自发光）
 - **全局太阳光**：开关 + 方位角（0°=+Z，90°=+X）+ 高度角（0°=地平线，90°=正上）+ 强度；方向光硬阴影
