@@ -14,7 +14,8 @@ public sealed class ShaderFactory : IDisposable
     private bool _disposed;
     public SceneSession Session { get; } = new() { Exposure = 1.3f };
     private readonly GpuSceneCache _scenes = new();
-    private readonly SceneRenderer _renderer = new();
+    private readonly SceneRenderer _renderer = new() { DeferCapabilities = true };
+    internal void RequestReconstructionCapabilities() => _renderer.RequestCapabilities();
 
     public ShaderFactory()
     {

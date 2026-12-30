@@ -34,6 +34,9 @@ internal static unsafe partial class NativeReconstruction
     [LibraryImport("DXRDemo.Reconstruction", EntryPoint = "ReconstructionCapabilities")]
     internal static partial uint Capabilities(nint device);
 
+    [LibraryImport("DXRDemo.Reconstruction", EntryPoint = "ReconstructionCapabilitiesMasked")]
+    internal static partial uint CapabilitiesMasked(nint device, uint probeMask);
+
     [LibraryImport("DXRDemo.Reconstruction", EntryPoint = "ReconstructionFsrDiagnostic")]
     internal static partial nint FsrDiagnostic();
 

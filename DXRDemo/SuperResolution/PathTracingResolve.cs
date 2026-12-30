@@ -210,7 +210,11 @@ internal sealed unsafe class PathTracingResolve : IDisposable
         var configuration = (mode, scale, outputWidth, outputHeight, nrd, pbr, optix, reblur);
         _reconstruction.Configure(mode, scale, outputWidth, outputHeight, allowRr: pbr);
         if (_configured && _configuration == configuration && _commonVersion == _reconstruction.ConfigurationVersion)
+        {
+            if (_status.Capabilities != _capabilities)
+                Volatile.Write(ref _status, _status with { Capabilities = _capabilities });
             return;
+        }
         _commonVersion = _reconstruction.ConfigurationVersion;
         _configured = true;
         _configuration = configuration;
