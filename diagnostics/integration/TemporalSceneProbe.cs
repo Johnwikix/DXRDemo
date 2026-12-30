@@ -30,6 +30,9 @@ internal static class TemporalSceneProbe
         int referenceSpp = Option("--reference-spp", 32, 64), referenceSeed = Option("--reference-seed", 100000, 1000000000);
         int samples = Option("--spp", 1, 16), bounces = Option("--bounces", 8, 32);
         int textureSize = Option("--texture-size", 1024, 4096);
+        bool requireSharc = args.Contains("--require-sharc");
+        if (requireSharc && !args.Contains("--reference-independent"))
+            throw new ArgumentException("--require-sharc 需要 --reference-independent，保证参考帧不查询缓存。");
         bool reblur = args.Contains("--reblur");
         bool useNrd = args.Contains("--nrd") || reblur;
         bool useOptix = args.Contains("--optix");
@@ -57,10 +60,13 @@ internal static class TemporalSceneProbe
         using var device = DxrDevice.CreateDefault();
         using var native = NativeDevice(device);
         using var messages = native.QueryInterface<ID3D12InfoQueue>();
-        using var backend = new DxrSceneBackend { ReferenceMode = false, CausticsEnabled = !args.Contains("--no-caustics"),
+        using var backend = new DxrSceneBackend { CollectSharcStatistics = requireSharc, ReferenceMode = false, CausticsEnabled = !args.Contains("--no-caustics"),
             AdaptiveLightingEnabled = !args.Contains("--no-adaptive-lighting"), FireflyThreshold = fireflyThreshold,
             UseInlineTraversal = !args.Contains("--legacy-trace"), ReorderThreads = false };
-        backend.Initialize(device); backend.SetScene(asset);
+        backend.Initialize(device);
+        if (requireSharc) Require(backend.SharcActive, backend.SharcStatus);
+        Console.WriteLine($"SHaRC={backend.SharcActive}, statistics={requireSharc}, {backend.SharcStatus}");
+        backend.SetScene(asset);
         using var raw = device.CreateTexture2D<Float4>(width, height);
         using var normals = device.CreateTexture2D<Rgba32>(width, height);
         using var surfaces = device.CreateTexture2D<Float4>(width, height);
@@ -74,7 +80,7 @@ internal static class TemporalSceneProbe
         Require(reconstruction.Status.ReblurActive == reblur, reconstruction.Status.Message);
         if (useNrd) reconstruction.PrepareStablePlanes();
         float exposureStops = RtxptAssets.InitialExposure(RtxptScene.Bistro);
-        string directory = Path.GetFullPath(outputDirectory ?? ($"output/temporal-bistro-{width}x{height}" + (reblur ? "-reblur" : useNrd ? "-nrd" : ""))); Directory.CreateDirectory(directory);
+        string directory = Path.GetFullPath(outputDirectory ?? ($"output/temporal-bistro-{width}x{height}" + (reblur ? "-reblur" : useNrd ? "-nrd" : "") + (requireSharc ? "-sharc" : ""))); Directory.CreateDirectory(directory);
         int pixelChannels = width * height * 3;
         double[] rawSum = new double[pixelChannels], rawSquare = new double[pixelChannels];
         double[] temporalSum = new double[pixelChannels], temporalSquare = new double[pixelChannels];
@@ -143,6 +149,17 @@ internal static class TemporalSceneProbe
         double temporalRms = TemporalRms(temporalSum, temporalSquare, measuredFrames);
         Console.WriteLine($"Bistro late {measuredFrames}-frame RMS: raw={rawRms:F6}, temporal={temporalRms:F6}");
 
+        // 统计包含额外原子操作，专用于命中与画质验证。帧序列结束后只回读一次。
+        uint? queries = null, hits = null;
+        int updates = backend.SharcUpdateCount, resets = backend.SharcResetCount;
+        if (requireSharc)
+        {
+            Require(updates == frames && resets == 1, "SHaRC 更新次数或静止帧历史重置异常。");
+            (queries, hits) = SharcProbe.ReadStatistics(device, backend.SharcStatistics!);
+            Console.WriteLine($"SHaRC queries={queries}, hits={hits}, resets={resets}, updates={updates}");
+            Require(queries >= hits && hits > 0, "Bistro 主路径没有实际复用 SHaRC 辐射。");
+        }
+
         backend.ReferenceMode = args.Contains("--reference-independent");
         double[] referenceSum = new double[pixelChannels];
         for (int frame = 0; frame < referenceFrames; frame++)
@@ -156,6 +173,7 @@ internal static class TemporalSceneProbe
                 referenceSum[index] += value.X; referenceSum[index + 1] += value.Y; referenceSum[index + 2] += value.Z;
             }
         }
+        if (requireSharc) Require(backend.SharcUpdateCount == updates, "独立参考帧更新了 SHaRC。");
         double invReference = 1.0 / referenceFrames;
         for (int i = 0; i < referenceSum.Length; i++) referenceSum[i] *= invReference;
         string referenceKind = backend.ReferenceMode ? "independent" : "production";
@@ -173,6 +191,7 @@ internal static class TemporalSceneProbe
             Require(message.Severity is not (MessageSeverity.Error or MessageSeverity.Corruption), message.Description);
         }
         var result = new { scene = asset.Name, gpu = GpuName(device), denoiser = reblur ? "NrdReblur" : useNrd ? "NrdRelax" : useOptix ? "Optix" : "TemporalOnly", width, height, samples, bounces, frames,
+            sharc = new { active = backend.SharcActive, statistics = requireSharc, updates, resets, queries, hits },
             optixDispatches = reconstruction.OptixDispatchCount, optixGpuMilliseconds = reconstruction.OptixGpuMilliseconds,
             fireflyThreshold, adaptiveLighting = backend.AdaptiveLightingEnabled, caustics = backend.CausticsEnabled,
             referenceSamples = referenceFrames * referenceSpp, referenceKind, exposureStops, rawLateFrameRms = rawRms, temporalLateFrameRms = temporalRms,

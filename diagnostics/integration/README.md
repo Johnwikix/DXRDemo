@@ -276,4 +276,6 @@ Model attribution and terms are bundled with the assets in `SOURCES.md`.
 
 ## 可选 SHaRC 验证
 
+设置 `DXR_SHARC_INCLUDE_DIR` 后，在上述 Bistro 的 `--temporal-scene --reblur --reference-independent` 完整命令末尾追加 `--require-sharc`，强制检验主路径复用。该模式要求实际启用 SDK、每帧更新、静止期间仅重置一次、主路径命中非零，且参考帧不得更新缓存。默认输出目录追加 `-sharc`，`metrics.json` 记录 `sharc` 对象。对照组清空环境变量并去掉 `--require-sharc`，保留其他参数。命中计数有额外原子操作，仅用于画质和功能验证。
+
 `--sharc-active` 强制验证主路径的缓存命中和历史失效，`--sharc-fallback` 验证未配置 SDK 或给出错误目录时仍执行普通追踪。运行命令与硬件条件见 [SHaRC 辐射缓存](../../docs/SHARC.md)。
