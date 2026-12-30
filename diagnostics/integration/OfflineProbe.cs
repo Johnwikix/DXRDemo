@@ -397,6 +397,9 @@ internal static class OfflineProbe
         var fixture = new SceneAsset("power fixture", [new("dim", vertices, [0, 1, 2], 0), new("bright", vertices, [0, 1, 2], 1)],
             [new("dim", 0, Matrix4x4.Identity), new("bright", 1, Matrix4x4.CreateTranslation(0, 0, 1))],
             [dim, bright], [], [], Vector3.Zero, Vector3.One, []);
+        var unlit = new SceneLightDistribution(fixture with { Materials = [SceneMaterial.Default, SceneMaterial.Default] });
+        Require(unlit.Emitters.Length == 0 && unlit.TotalPower == 0 && unlit.InstanceAreaPdf.All(pdf => pdf == 0) &&
+            unlit.InstanceEmitterStart.All(index => index == -1), "Empty light table must not expose an emitter");
         var distribution = new SceneLightDistribution(fixture);
         Require(MathF.Abs(distribution.Emitters[0].Meta.Y - .1f) < 1e-6f, "Equal-area lights must be selected in proportion to emitted power");
         Require(MathF.Abs(distribution.InstanceAreaPdf[1] / distribution.InstanceAreaPdf[0] - 9) < 1e-5f, "Hit-light PDFs lost the power distribution");

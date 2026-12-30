@@ -21,8 +21,6 @@ internal sealed class SceneLightDistribution
 
     internal SceneLightDistribution(SceneAsset asset, CancellationToken cancellation = default)
     {
-        var emitters = new List<Emitter>();
-        var cumulative = new List<double>();
         InstanceAreaPdf = new float[asset.Instances.Length];
         InstanceEmitterStart = Enumerable.Repeat(-1, asset.Instances.Length).ToArray();
         var weights = new float[asset.Materials.Length];
@@ -41,6 +39,24 @@ internal sealed class SceneLightDistribution
             float weight = Vector3.Dot(emission, new(.2126f, .7152f, .0722f));
             weights[i] = float.IsFinite(weight) ? MathF.Max(0, weight) * (material.Flags.Z != 0 ? 2 : 1) : 0;
         }
+        // 索引和数量在现有着色器契约中是 FP32。预先计数并精确分配，避免
+        // 大型发光网格在 List 扩容和 ToArray 时同时保留两份灯表。
+        const int maxEmitters = 1 << 24;
+        int emitterCount = 0;
+        foreach (var instance in asset.Instances)
+        {
+            cancellation.ThrowIfCancellationRequested();
+            SceneMesh mesh = asset.Meshes[instance.Mesh];
+            if (weights[mesh.Material] <= 0) continue;
+            int triangles = mesh.Indices.Length / 3;
+            if (triangles > maxEmitters - emitterCount)
+                throw new NotSupportedException($"发光三角形数超过 FP32 索引上限 {maxEmitters}。");
+            emitterCount += triangles;
+        }
+        Emitters = new Emitter[emitterCount];
+        if (emitterCount == 0) return;
+        var cumulative = new double[emitterCount];
+        int cursor = 0;
         double total = 0;
         for (int i = 0; i < asset.Instances.Length; i++)
         {
@@ -54,7 +70,7 @@ internal sealed class SceneLightDistribution
                 throw new InvalidDataException("发光网格变换不可逆。");
             Matrix4x4 normalTransform = Matrix4x4.Transpose(inverse);
             InstanceAreaPdf[i] = weight;
-            InstanceEmitterStart[i] = emitters.Count;
+            InstanceEmitterStart[i] = cursor;
             for (int t = 0; t < mesh.Indices.Length; t += 3)
             {
                 if ((t & 4095) == 0) cancellation.ThrowIfCancellationRequested();
@@ -68,14 +84,13 @@ internal sealed class SceneLightDistribution
                 // Retain zero-area slots so a hit's primitive index maps directly to its emitter.
                 if (!float.IsFinite(area) || area <= 1e-12f) area = 0;
                 total += (double)area * weight;
-                emitters.Add(new() { P0 = new(p0, 0), E1 = new(e1, weight), E2 = new(e2, 0), Meta = new(area, 0, i, t / 3),
-                    Normal = normal, Material = (uint)mesh.Material });
-                cumulative.Add(total);
+                Emitters[cursor] = new() { P0 = new(p0, 0), E1 = new(e1, weight), E2 = new(e2, 0), Meta = new(area, 0, i, t / 3),
+                    Normal = normal, Material = (uint)mesh.Material };
+                cumulative[cursor++] = total;
             }
         }
         if (!double.IsFinite(total) || total > float.MaxValue) throw new InvalidDataException("自发光场景的总功率超出范围。");
         TotalPower = (float)total;
-        Emitters = emitters.ToArray();
         for (int i = 0; i < Emitters.Length; i++)
         {
             Emitters[i].Meta.Y = total > 0 ? (float)(cumulative[i] / total) : 0;
@@ -83,7 +98,7 @@ internal sealed class SceneLightDistribution
         }
         for (int i = 0; i < InstanceAreaPdf.Length; i++)
             InstanceAreaPdf[i] = total > 0 ? (float)(InstanceAreaPdf[i] / total) : 0;
-        if (Emitters.Length > 0 && total > 0)
+        if (total > 0)
         {
             int count = Emitters.Length;
             var scaled = new double[count];
