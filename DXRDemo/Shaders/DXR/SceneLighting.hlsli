@@ -60,15 +60,13 @@ void EvaluateLight(Surface s,float3 view,LightSample sample,out float3 d,out flo
         Emitter emitter=Emitters[sample.index];
         float3 position=emitter.p0.xyz+emitter.e1.xyz*sample.bary.x+emitter.e2.xyz*sample.bary.y;
         direction=position-s.p; distance=length(direction); direction/=max(distance,1e-8);
-        Surface lamp=Evaluate((uint)emitter.meta.z,(uint)emitter.meta.w,sample.bary,0,-direction);
-        Material material=Materials[lamp.material];
-        if(material.flags.z==0 && lamp.front==0) return;
-        float cosine=abs(dot(lamp.g,-direction));
+        float3 emission; float cosine,opacity;
+        if(!EmitterRadiance(emitter,sample.bary,-direction,emission,cosine,opacity)) return;
         float lightPdf=emitter.e1.w*distance*distance/max(cosine,1e-20);
         float pdf; Bsdf(s,view,direction,d,r,pdf);
-        energy=lamp.emission*(cosine/max(distance*distance,1e-12))*Weight(lightPdf,pdf);
-        if(material.flags.x==1 && lamp.alpha<material.flags.y) energy=0;
-        if(material.flags.x==2) energy*=lamp.alpha;
+        energy=emission*(cosine/max(distance*distance,1e-12))*Weight(lightPdf,pdf)*opacity;
+        energy*=saturate(dot(s.n,direction)); d*=energy; r*=energy;
+        return;
     }
     float pdf; Bsdf(s,view,direction,d,r,pdf);
     energy*=saturate(dot(s.n,direction)); d*=energy; r*=energy;

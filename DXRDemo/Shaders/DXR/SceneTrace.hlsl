@@ -52,15 +52,14 @@ void DirectClassic(Surface s,float3 v,inout uint rng,AreaProposal proposal,inout
         float3 delta=position-s.p; float dist=length(delta); float3 l=delta/max(dist,1e-6);
         float3 d,r; float pdf; Bsdf(s,v,l,d,r,pdf);
         if(any(d+r>0)) {
-            Surface lamp=Evaluate((uint)emitter.meta.z,(uint)emitter.meta.w,bary,0,-l);
-            float cosine=abs(dot(lamp.g,-l)); Material lm=Materials[lamp.material];
-            if((lm.flags.z!=0 || lamp.front!=0) && any(lamp.emission>0) && (lm.flags.x!=1 || lamp.alpha>=lm.flags.y)) {
-                float lightPdf=EmitterAreaPdf(lo,proposal)*dist*dist/max(cosine,1e-10);
+            float3 emission; float cosine,opacity;
+            if(EmitterRadiance(emitter,bary,-l,emission,cosine,opacity)) {
+                float lightPdf=EmitterAreaPdf(lo,proposal,emitter)*dist*dist/max(cosine,1e-10);
                 bool stochastic; float3 visibility=0;
                 if(cosine>0) visibility=Visibility(Offset(s,l),l,dist-max(Limits.x*8,dist*1e-5),rng,stochastic);
                 if(cosine>0 && dot(s.n,l)>0 && any(visibility>0)) {
-                    float3 energy=lamp.emission*saturate(dot(s.n,l))*Weight(lightPdf,pdf)/max(lightPdf,1e-10)*visibility;
-                    if(lm.flags.x==2) energy*=lamp.alpha;
+                    float3 energy=emission*saturate(dot(s.n,l))*Weight(lightPdf,pdf)/max(lightPdf,1e-10)*visibility;
+                    energy*=opacity;
                     diffuse+=d*energy; specular+=r*energy;
                     RecordLightFeedback(feedback,lo,throughput*(d+r)*energy,rng);
                     momentD+=l*_NRD_Luminance(d*energy/factorD); momentS+=l*_NRD_Luminance(r*energy/factorS);
@@ -371,10 +370,14 @@ void RenderPixel(bool transparentPass) {
                 float3 value=path.throughput*cached; value*=FireflyWeight(value,path.fireflyK); cachedSum+=value;
                 AccumulatePath(value,firstLobe,firstDirection,factorD,factorS,sumD,sumS,momentD,momentS,plane,stableReflection,stableTransmission); break;
             }
-            float areaPdf=PathSettings.y!=0?EmitterAreaPdf(s.emitter,path.previousLightProposal):s.emissionPdf;
-            float lightPdf=areaPdf*path.distanceSinceScatter*path.distanceSinceScatter/max(abs(dot(s.g,-path.direction)),1e-10);
-            float emissionWeight=bounce==0||path.transmitted||path.delta||s.emissionPdf==0?1:Weight(path.previousPdf,lightPdf);
-            float3 radiance=s.emission*emissionWeight;
+            float3 radiance=s.emission;
+            // 相机、透射和 delta 命中没有竞争的面光源估计，不查询历史提议。
+            if(bounce>0 && !path.transmitted && !path.delta && s.emissionPdf>0 && any(radiance>0)) {
+                float areaPdf=PathSettings.y!=0 && path.previousLightProposal.count!=0
+                    ?EmitterAreaPdf(s.emitter,path.previousLightProposal):s.emissionPdf;
+                float lightPdf=areaPdf*path.distanceSinceScatter*path.distanceSinceScatter/max(abs(dot(s.g,-path.direction)),1e-10);
+                radiance*=Weight(path.previousPdf,lightPdf);
+            }
             if(m.flags.w!=0) radiance+=s.base;
             if(bounce>0 && !sharpDetail) radiance*=FireflyWeight(path.throughput*radiance,path.fireflyK);
             if(bounce==0 || sharpDetail) sumE+=path.throughput*radiance;

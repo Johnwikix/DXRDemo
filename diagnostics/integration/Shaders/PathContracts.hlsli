@@ -1,7 +1,7 @@
 // Executed inside one bounded offline DispatchRays using the real production helpers.
 void ShaderContracts() {
     uint2 pixel=DispatchRaysIndex().xy;
-    uint test=pixel.x%9; float error=0;
+    uint test=pixel.x; float error=0;
     Surface s=(Surface)0; s.n=s.g=float3(0,0,1); s.base=1; s.roughness=.5;
     s.ior=1.5; s.eta=1/1.5; s.front=1; s.bsdfSampling=1; s.thickness=1;
     if(test==0) {
@@ -67,6 +67,24 @@ void ShaderContracts() {
         Payload back=Trace(float3(x,.25,-.5),float3(0,0,1),.75,false,rng);
         error=(front.instance!=expected)+(back.instance!=(pixel.y<2?0xffffffff:expected));
         Raw[pixel]=float4(error==0?1:0,error,front.instance,back.instance); return;
+    } else if(test==9) {
+        // 与完整命中材质比较。前两行是单面常量灯，后两行是镜像、非均匀缩放、双面贴图灯。
+        uint index=pixel.y>>1;
+        Emitter light=Emitters[index];
+        float3 view=normalize(float3(.2,.1,(pixel.y&1u)==0?1:-1));
+        float2 bary=float2(.25,.25);
+        Surface reference=Evaluate((uint)light.meta.z,(uint)light.meta.w,bary,0,view);
+        float3 emission; float cosine,opacity;
+        bool visible=EmitterRadiance(light,bary,view,emission,cosine,opacity);
+        error=(visible!=(pixel.y!=1))+(light.material!=reference.material)+
+            abs(cosine-abs(dot(reference.g,view)))+length(emission-reference.emission)+
+            abs(opacity-(index==0?1:reference.alpha));
+        if(index==1) {
+            error+=abs(opacity-.75*128/255.0);
+            light.material=4;
+            error+=EmitterRadiance(light,bary,view,emission,cosine,opacity);
+            error+=!EmitterRadiance(light,float2(0,.25),view,emission,cosine,opacity);
+        }
     } else {
         s.roughness=pixel.y==0?.001:pixel.y==1?.003:pixel.y==2?.01:.02;
         float alpha=s.roughness*s.roughness, expected=1/(PI*alpha*alpha);

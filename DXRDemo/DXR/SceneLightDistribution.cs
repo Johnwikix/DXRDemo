@@ -8,7 +8,12 @@ namespace DXRDemo.DXR;
 internal sealed class SceneLightDistribution
 {
     [StructLayout(LayoutKind.Sequential)]
-    internal struct Emitter { public Vector4 P0, E1, E2, Meta; }
+    internal struct Emitter
+    {
+        public Vector4 P0, E1, E2, Meta;
+        public Vector3 Normal;
+        public uint Material;
+    }
     internal Emitter[] Emitters { get; }
     internal float[] InstanceAreaPdf { get; }
     internal int[] InstanceEmitterStart { get; }
@@ -44,18 +49,27 @@ internal sealed class SceneLightDistribution
             SceneMesh mesh = asset.Meshes[instance.Mesh];
             float weight = weights[mesh.Material];
             if (weight <= 0) continue;
+            // 用与命中着色相同的逆转置变换，直接对世界边求叉积会翻转镜像实例的正面。
+            if (!Matrix4x4.Invert(instance.Transform, out Matrix4x4 inverse))
+                throw new InvalidDataException("发光网格变换不可逆。");
+            Matrix4x4 normalTransform = Matrix4x4.Transpose(inverse);
             InstanceAreaPdf[i] = weight;
             InstanceEmitterStart[i] = emitters.Count;
             for (int t = 0; t < mesh.Indices.Length; t += 3)
             {
                 if ((t & 4095) == 0) cancellation.ThrowIfCancellationRequested();
-                Vector3 Point(uint index) { Vector4 p = mesh.Vertices[index].Position; return Vector3.Transform(new(p.X, p.Y, p.Z), instance.Transform); }
-                Vector3 p0 = Point(mesh.Indices[t]), e1 = Point(mesh.Indices[t + 1]) - p0, e2 = Point(mesh.Indices[t + 2]) - p0;
+                Vector3 Point(uint index) { Vector4 p = mesh.Vertices[index].Position; return new(p.X, p.Y, p.Z); }
+                Vector3 a = Point(mesh.Indices[t]), b = Point(mesh.Indices[t + 1]), c = Point(mesh.Indices[t + 2]);
+                Vector3 p0 = Vector3.Transform(a, instance.Transform);
+                Vector3 e1 = Vector3.Transform(b, instance.Transform) - p0, e2 = Vector3.Transform(c, instance.Transform) - p0;
+                static Vector3 SafeNormal(Vector3 n) => n.LengthSquared() > 1e-20f ? Vector3.Normalize(n) : Vector3.UnitY;
+                Vector3 normal = SafeNormal(Vector3.TransformNormal(SafeNormal(Vector3.Cross(b - a, c - a)), normalTransform));
                 float area = Vector3.Cross(e1, e2).Length() * .5f;
                 // Retain zero-area slots so a hit's primitive index maps directly to its emitter.
                 if (!float.IsFinite(area) || area <= 1e-12f) area = 0;
                 total += (double)area * weight;
-                emitters.Add(new() { P0 = new(p0, 0), E1 = new(e1, weight), E2 = new(e2, 0), Meta = new(area, 0, i, t / 3) });
+                emitters.Add(new() { P0 = new(p0, 0), E1 = new(e1, weight), E2 = new(e2, 0), Meta = new(area, 0, i, t / 3),
+                    Normal = normal, Material = (uint)mesh.Material });
                 cumulative.Add(total);
             }
         }

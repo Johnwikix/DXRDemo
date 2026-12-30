@@ -22,8 +22,7 @@ RGBA32F and JSON to `output/rtxpt-offline`. `--cpu-only` checks assets, the auth
 camera and light PDFs without creating a graphics device; add `--convergence`
 or `--bistro` to select another packaged RTXPT model. Bistro includes its Shanghai Bund HDR environment. See [commands and limits](../../docs/RTXPT_REWRITE.md).
 
-`--contracts` runs the production HLSL's material, priority-medium, HDR PDF,
-guided-light PDF, TIR, delta-lobe, mirrored/culling and near-delta numeric contracts in one 9×4 dispatch. `--environment`
+`--contracts` 在一次 10×4 派发中检查材质、介质优先级、HDR 与面光源 PDF、全反射、delta 波瓣、镜像与剔除、近镜面数值稳定性。新增四个像素将预计算灯表与完整命中材质对照，覆盖单面常量灯、双面贴图灯、镜像非均匀变换、混合和遮罩透明度。 `--environment`
 accepts a Radiance `.hdr`; `--production` enables the real-time feature switches
 without enabling photon passes. `--stable` checks three-plane recomposition;
 `--nrd` additionally executes the three independent NRD contexts once, without

@@ -10,18 +10,24 @@ internal static class OfflineFeatureChecks
     internal static SceneAsset Fixture()
     {
         var a = SceneMaterial.Default; a.Factors.X = 0; a.Emissive = new(1, 1, 1, 0); a.Transmission = new(1, 1.5f, 1, 5);
-        var b = a; b.Emissive = new(9, 9, 9, 0); b.Transmission = new(1, 1.33f, 1, 10);
+        // 双面权重为单面的两倍。白色末级 mip 和行列式绝对值 1 保持原来 1:9 的功率契约。
+        var b = a; b.Emissive = new(4.5f, 4.5f, 4.5f, 0); b.Transmission = new(1, 1.33f, 1, 10);
+        b.EmissiveMap.Info.X = b.BaseColorMap.Info.X = 0;
+        b.Flags = new(2, .5f, 1, 0);
+        var masked = b; masked.Flags.X = 1;
         var opaque = SceneMaterial.Default;
         var doubleSided = opaque; doubleSided.Flags.Z = 1;
         SceneVertex[] vertices = [new() { Position = new(0, 0, 0, 1), Normal = new(0, 0, 1, 0) },
             new() { Position = new(1, 0, 0, 1), Normal = new(0, 0, 1, 0) }, new() { Position = new(0, 1, 0, 1), Normal = new(0, 0, 1, 0) }];
+        foreach (ref var vertex in vertices.AsSpan()) vertex.Color = Vector4.One;
+        vertices[1].Color.W = 0;
         return new("RTXPT core contracts", [new("dim", vertices, [0, 1, 2], 0), new("bright", vertices, [0, 1, 2], 1),
                 new("opaque", vertices, [0, 1, 2], 2), new("double sided", vertices, [0, 1, 2], 3)],
-            [new("dim", 0, Matrix4x4.Identity), new("bright", 1, Matrix4x4.CreateTranslation(0, 0, -1)),
+            [new("dim", 0, Matrix4x4.Identity), new("bright", 1, Matrix4x4.CreateScale(-2, .5f, 1) * Matrix4x4.CreateTranslation(0, 0, -1)),
                 new("single sided", 2, Matrix4x4.CreateTranslation(3, 0, 0)),
                 new("mirrored", 2, Matrix4x4.CreateScale(-1, 1, 1) * Matrix4x4.CreateTranslation(6, 0, 0)),
                 new("double sided", 3, Matrix4x4.CreateTranslation(9, 0, 0))],
-            [a, b, opaque, doubleSided], [], [], new(-1), new(10), [])
+            [a, b, opaque, doubleSided, masked], [new("emissive", 1, 1, [[255, 255, 255, 128]], true)], [], new(-2), new(10), [])
         {
             DefaultCamera = CameraFrame.Look(new(0, 0, 3), -Vector3.UnitZ, .7f, .01f, 100),
             EnvironmentMap = new(8, 4, Enumerable.Repeat(Vector4.One, 32).ToArray())

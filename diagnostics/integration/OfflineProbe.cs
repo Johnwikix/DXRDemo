@@ -52,7 +52,7 @@ internal static class OfflineProbe
         var timer = Stopwatch.StartNew();
         // Small checks retain a texture budget; 4K checks match the app's 1024 limit.
         SceneAsset asset;
-        if (contracts) { asset = OfflineFeatureChecks.Fixture(); width = 9; height = 4; samples = 1; }
+        if (contracts) { asset = OfflineFeatureChecks.Fixture(); width = 10; height = 4; samples = 1; }
         else
         {
             SceneDocument document = await RtxptAssets.LoadAsync(bistro ? RtxptScene.Bistro : convergence ? RtxptScene.Convergence : RtxptScene.Kitchen,
@@ -69,6 +69,7 @@ internal static class OfflineProbe
         if (args.Contains("--uncompressed")) asset = asset with { Textures = asset.Textures.Select(t => t with { Bc7Mips = null }).ToArray() };
         Require(asset.Textures.All(t => t.Width <= textureLimit && t.Height <= textureLimit), "Offline texture budget exceeded");
         Require(Marshal.SizeOf<SceneMaterial>() == 432 && Marshal.SizeOf<SceneVertex>() == 80 && Marshal.SizeOf<NativeNrd.Frame>() == 384, "Scene/NRD ABI changed");
+        Require(Marshal.SizeOf<SceneLightDistribution.Emitter>() == 80, "Emitter ABI changed");
         var distribution = new SceneLightDistribution(asset);
         double mass = distribution.Emitters.Sum(e => (double)e.Meta.X * e.E1.W);
         if (distribution.Emitters.Length > 0)
@@ -80,6 +81,8 @@ internal static class OfflineProbe
             {
                 Require(emitter.Meta.Y >= previous && (emitter.E1.W > 0 || emitter.Meta.X == 0), "Invalid emitter CDF/PDF");
                 Require(emitter.Meta.X == 0 || emitter.E1.W == distribution.InstanceAreaPdf[(int)emitter.Meta.Z], "NEE and hit-emission PDFs disagree");
+                Require(emitter.Material == asset.Meshes[asset.Instances[(int)emitter.Meta.Z].Mesh].Material &&
+                    MathF.Abs(emitter.Normal.LengthSquared() - 1) < 1e-4f, "Emitter material or oriented normal changed");
                 previous = emitter.Meta.Y;
             }
             var aliasMass = new double[distribution.Emitters.Length];
@@ -236,7 +239,7 @@ internal static class OfflineProbe
                 var message = messages.GetMessage(i);
                 Require(message.Severity is not (MessageSeverity.Error or MessageSeverity.Corruption), message.Description);
             }
-            Console.WriteLine("PASS: 36 GPU contracts in ONE dispatch: materials, media, HDR/light PDF, TIR, delta BSDF, culling/mirrored traversal, near-delta GGX and large-PDF MIS.");
+            Console.WriteLine("PASS: 40 GPU contracts in ONE dispatch: textured/alpha emitters, materials, media, HDR/light PDF, TIR, delta BSDF, culling/mirrored traversal, near-delta GGX and large-PDF MIS.");
             return;
         }
         Float4[,] pixels = raw.ToArray(), hits = surfaces.ToArray(), d = signals.Diffuse.ToArray(), s = signals.Specular.ToArray();
