@@ -42,6 +42,10 @@ internal sealed partial class AppSettingsContext : JsonSerializerContext;
 
 internal static class AppSettingsStore
 {
+    // 纯 DXR 没有切换入口。保留另一分支的有效选择，供用户切回后恢复。
+    internal static string ShaderIdForSave(AppSettings? saved) =>
+        saved?.ShaderId == "raster" ? "raster" : "ray-trace";
+
     internal static (int? Index, bool UseKitchenDefaults) SceneSelection(AppSettings settings)
     {
         if (settings.SceneCatalogVersion >= 2)

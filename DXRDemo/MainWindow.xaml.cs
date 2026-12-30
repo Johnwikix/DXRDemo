@@ -124,7 +124,7 @@ public sealed partial class MainWindow : WindowEx
         {
             SceneLoadStatus.Text = _settings.ErrorText.Text = "DXR 初始化失败，" + error.Message;
             SceneLoadStatus.Visibility = Visibility.Visible;
-            RayTraceParamBar.IsEnabled = false;
+            RayTraceParamBar.Visibility = Visibility.Collapsed;
         }
 
         // Mouse tracking
@@ -421,7 +421,7 @@ public sealed partial class MainWindow : WindowEx
 
     private AppSettings CaptureSettings() => new()
     {
-        ShaderId = _activePass?.Id,
+        ShaderId = AppSettingsStore.ShaderIdForSave(_savedSettings),
         SceneIndex = CaptureSceneIndex(),
         SceneCatalogVersion = 2,
         DenoiserMode = DenoiserSelector.SelectedIndex,

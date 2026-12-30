@@ -1,13 +1,13 @@
 # DXRDemo — WinUI 3 + DirectX 12 Raytracing Demo
 
-当前分支 `codex/dxr-pure` 只提供 DXR 路径追踪。需要在延迟光栅化与路径追踪间切换，或在不支持 DXR 的设备上运行时，请使用 `codex/dxr-raster` 分支。以前保存的光栅入口 ID 在此分支会被忽略，场景与画质选项继续恢复。
+当前分支 `codex/dxr-pure` 只提供 DXR 路径追踪。需要在延迟光栅化与路径追踪间切换，或在不支持 DXR 的设备上运行时，请使用 `codex/dxr-raster` 分支。此分支始终启动 DXR。旧配置中的光栅入口 ID 会在保存时保留，方便切回混合版。场景与画质选项继续共享。
 
 一个基于 **WinUI 3 / .NET 11** 的实时 **DirectX 12 光线追踪（DXR）** 演示程序。
 
 从零实现完整 DXR 管线（使用 [Vortice](https://github.com/amerkoleci/Vortice.Windows) 而非 SharpDX），支持：
 
 - **glTF 2.0 / GLB** 静态场景加载与 PBR 渲染（节点层级、Metallic-Roughness、`KHR_lights_punctual` 等）
-- **NVIDIA NRD 4.17.3 RELAX**（漫反射 + 镜面反射）降噪
+- **NVIDIA NRD 4.17.3 RELAX / REBLUR**（漫反射 + 镜面反射）降噪
 - **NVIDIA OptiX AI** 独立渐进降噪（原始 HDR 历史与 AI 输出分离），见 [OptiX 文档](docs/OPTIX_DENOISING.md)
 - **超分辨率**：AMD FSR 3.1、Intel XeSS、NVIDIA DLSS SR、DLSS Ray Reconstruction（DLSSD）
 - **HDR10** 输出与 SDR 回退

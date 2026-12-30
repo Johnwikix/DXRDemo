@@ -32,6 +32,16 @@ Check(AppSettingsStore.Load(path) is { DenoiserMode: 3, DenoiserCatalogVersion: 
 AppSettingsStore.Save(new() { SunAngularDiameter = .526 }, path);
 Check(AppSettingsStore.Load(path) is { SunAngularDiameter: .526 }, "Solar angular diameter must round-trip.");
 
+Check(AppSettingsStore.ShaderIdForSave(null) == "ray-trace" &&
+    AppSettingsStore.ShaderIdForSave(new() { ShaderId = "unknown" }) == "ray-trace",
+    "Missing and invalid shader choices must use DXR.");
+AppSettingsStore.Save(new() { ShaderId = "raster", SceneCatalogVersion = 2, SceneIndex = 3 }, path);
+var previous = AppSettingsStore.Load(path);
+AppSettingsStore.Save(new() { ShaderId = AppSettingsStore.ShaderIdForSave(previous),
+    SceneCatalogVersion = 2, SceneIndex = previous?.SceneIndex, DenoiserMode = 4, DenoiserCatalogVersion = 1 }, path);
+Check(AppSettingsStore.Load(path) is { ShaderId: "raster", SceneIndex: 3, DenoiserMode: 4 },
+    "DXR settings must preserve the other build's shader selection.");
+
 var first = new AppSettings { ShaderId = "ray-trace", SceneIndex = 2, Samples = 2 };
 AppSettingsStore.Save(first, path);
 Check(AppSettingsStore.Load(path) is { SceneIndex: 2, Samples: 2 }, "First save must round-trip.");
