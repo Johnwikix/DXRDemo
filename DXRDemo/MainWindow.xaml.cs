@@ -25,7 +25,6 @@ namespace DXRDemo;
 public sealed partial class MainWindow : WindowEx
 {
     private readonly SettingsWindow _settings = new();
-    private readonly HashSet<IShaderPass> _initializedPasses = [];
     private readonly DispatcherTimer _recheckTimer = new() { Interval = TimeSpan.FromSeconds(1) };
     private readonly DispatcherTimer _renderScaleTimer = new() { Interval = TimeSpan.FromMilliseconds(200) };
     private readonly DispatcherTimer _settingsSaveTimer = new() { Interval = TimeSpan.FromSeconds(2) };
@@ -33,7 +32,6 @@ public sealed partial class MainWindow : WindowEx
     private int _pendingRenderScale = 67;
     private ReconstructionStatus? _lastReconstructionStatus;
     private int _lastSceneRevision = -1;
-    private ComboBox ShaderSelector => _settings.ShaderSelector;
     private ComboBox ModelSelector => _settings.ModelSelector;
     private ComboBox DenoiserSelector => _settings.DenoiserSelector;
     private NumberBox MaxBouncesBox => _settings.MaxBouncesBox;
@@ -69,7 +67,6 @@ public sealed partial class MainWindow : WindowEx
         AppWindow.TitleBar.PreferredTheme = TitleBarTheme.UseDefaultAppMode;
         AppWindow.ResizeClient(new SizeInt32(1920, 1080));
         MinWidth = 480; MinHeight = 320;
-        ShaderSelector.SelectionChanged += OnShaderSelected;
         DenoiserSelector.SelectionChanged += OnDenoiserSelected;
         MaxBouncesBox.ValueChanged += OnMaxBouncesChanged;
         SamplesBox.ValueChanged += OnSamplesChanged;
@@ -115,10 +112,20 @@ public sealed partial class MainWindow : WindowEx
         _shaderPanel = new HdrShaderPanel(_device);
         PanelHost.Children.Add(_shaderPanel);
 
-        // Populate shader selector and restore the persisted shader
-        ShaderSelector.ItemsSource = ShaderFactory.Catalog;
+        // 旧设置中的管线 ID 不再参与选择，场景、相机和画质仍按原设置恢复。
         _savedSettings = AppSettingsStore.Load();
-        ShaderSelector.SelectedIndex = _device.SupportsRayTracing ? FindShaderIndex(_savedSettings?.ShaderId) : FindShaderIndex("raster");
+        try
+        {
+            if (!_device.SupportsRayTracing)
+                throw new NotSupportedException("此版本需要支持 DXR Tier 1.0 或更高版本的显卡和驱动。");
+            InitializePathTracer();
+        }
+        catch (Exception error)
+        {
+            SceneLoadStatus.Text = _settings.ErrorText.Text = "DXR 初始化失败，" + error.Message;
+            SceneLoadStatus.Visibility = Visibility.Visible;
+            RayTraceParamBar.IsEnabled = false;
+        }
 
         // Mouse tracking
         _shaderPanel.PointerMoved += OnPointerMoved;
@@ -187,69 +194,22 @@ public sealed partial class MainWindow : WindowEx
         UpdateHdrUi();
     }
 
-    private void OnShaderSelected(object sender, Microsoft.UI.Xaml.Controls.SelectionChangedEventArgs e)
+    private void InitializePathTracer()
     {
-        if (e.AddedItems.FirstOrDefault() is ShaderAuthoringInfo info)
+        var pass = (RayTracePass)_factory.GetOrCreateDefault();
+        if (_savedSettings is { } saved)
         {
-            try { SwitchShader(info); }
-            catch (Exception error)
-            {
-                if (_activePass != null) ShaderSelector.SelectedIndex = FindShaderIndex(_activePass.Id);
-                _settings.ErrorText.Text = "管线初始化失败：" + error.Message;
-            }
+            if (AppSettingsStore.DenoiserSelection(saved) is int denoiser) pass.DenoiserMode = (RayTraceDenoiserMode)denoiser;
+            if (saved.Samples is double samples && double.IsFinite(samples)) pass.Samples = (int)Math.Clamp(samples, 1, 16);
+            if (saved.MaxBounces is double bounces && double.IsFinite(bounces)) pass.MaxBounces = (int)Math.Clamp(bounces, 1, 32);
         }
-    }
-
-    private void SwitchShader(ShaderAuthoringInfo info)
-    {
-        if (info.Id == "ray-trace" && !_device.SupportsRayTracing)
-        {
-            ShaderSelector.SelectedIndex = FindShaderIndex("raster");
-            _settings.ErrorText.Text = "当前设备不支持 DXR，请使用光栅化管线。";
-            return;
-        }
-        // Cached passes stay alive until the renderer has stopped. Never dispose GPU resources on this UI thread.
-
-        var pass = _factory.GetOrCreate(info.Id);
-        RenderSize size = default;
-
-        if (_shaderPanel.ActualWidth > 0 && _shaderPanel.ActualHeight > 0)
-        {
-            size = new RenderSize((int)_shaderPanel.ActualWidth, (int)_shaderPanel.ActualHeight);
-        }
-
-        if (!_initializedPasses.Contains(pass))
-        {
-            // 从光栅入口启动时也恢复路径专属设置，不能依赖禁用控件的事件写回。
-            if (pass is RayTracePass path && _savedSettings is { } saved)
-            {
-                if (AppSettingsStore.DenoiserSelection(saved) is int denoiser) path.DenoiserMode = (RayTraceDenoiserMode)denoiser;
-                if (saved.Samples is double samples && double.IsFinite(samples)) path.Samples = (int)Math.Clamp(samples, 1, 16);
-                if (saved.MaxBounces is double bounces && double.IsFinite(bounces)) path.MaxBounces = (int)Math.Clamp(bounces, 1, 32);
-            }
-            pass.Initialize(_device, size);
-            _initializedPasses.Add(pass);
-        }
+        var size = new RenderSize((int)_shaderPanel.ActualWidth, (int)_shaderPanel.ActualHeight);
+        pass.Initialize(_device, size);
         pass.OnResize(size);
-
         _shaderPanel.ShaderRunner = pass;
         _shaderPanel.IsPaused = false;
         _activePass = pass;
-
-        _settings.ErrorText.Text = string.Empty;
-
-        if (pass is ISceneShaderPass)
-        {
-            SyncSceneParams();
-        }
-        else
-        {
-            RayTraceParamBar.Visibility = Visibility.Collapsed;
-        }
-
-        // The parameter bar visibility changes the canvas slot height without resizing
-        // RootGrid itself, so re-sync the panel/buffer once the pending layout pass has
-        // updated the row heights.
+        SyncSceneParams();
         DispatcherQueue.TryEnqueue(() => SafeTry(TrySyncPanelAndBuffer));
     }
 
@@ -366,17 +326,6 @@ public sealed partial class MainWindow : WindowEx
         pass.Samples = (int)Math.Round(args.NewValue);
     }
 
-    private static int FindShaderIndex(string? shaderId)
-    {
-        if (shaderId is not null)
-        {
-            var catalog = ShaderFactory.Catalog;
-            for (int i = 0; i < catalog.Count; i++)
-                if (catalog[i].Id == shaderId) return i;
-        }
-        return 0;
-    }
-
     // Pushes the persisted values into the controls; the regular change handlers then
     // forward them to the active pass, so no manual pass sync is needed here.
     private void ApplyPersistedSettings()
@@ -443,7 +392,6 @@ public sealed partial class MainWindow : WindowEx
     {
         _settingsSaveTimer.Tick += (_, _) => { _settingsSaveTimer.Stop(); SaveSettingsNow(); };
 
-        ShaderSelector.SelectionChanged += (_, _) => QueueSettingsSave();
         ModelSelector.SelectionChanged += (_, _) => QueueSettingsSave();
         DenoiserSelector.SelectionChanged += (_, _) => QueueSettingsSave();
         CameraModeSelector.SelectionChanged += (_, _) => QueueSettingsSave();
@@ -472,7 +420,7 @@ public sealed partial class MainWindow : WindowEx
 
     private AppSettings CaptureSettings() => new()
     {
-        ShaderId = (ShaderSelector.SelectedItem as ShaderAuthoringInfo)?.Id,
+        ShaderId = _activePass?.Id,
         SceneIndex = CaptureSceneIndex(),
         SceneCatalogVersion = 2,
         DenoiserMode = DenoiserSelector.SelectedIndex,
@@ -495,7 +443,11 @@ public sealed partial class MainWindow : WindowEx
         CameraMode = CameraModeSelector.SelectedIndex,
     };
 
-    private void SaveSettingsNow() => AppSettingsStore.Save(CaptureSettings());
+    private void SaveSettingsNow()
+    {
+        // 无 DXR 或管线创建失败时，不用尚未完成初始化的控件覆盖已有配置。
+        if (_activePass != null) AppSettingsStore.Save(CaptureSettings());
+    }
 
     private void OnPointerMoved(object sender, PointerRoutedEventArgs e)
     {
@@ -845,6 +797,7 @@ public sealed partial class MainWindow : WindowEx
         if (_disposed) return;
         _disposed = true;
         _recheckTimer.Stop();
+        _settingsSaveTimer.Stop();
         _loadCancellation?.Cancel(); ClearCameraInput();
         _renderScaleTimer.Stop();
         _settings.AllowClose = true;
@@ -862,8 +815,8 @@ public sealed partial class MainWindow : WindowEx
         // has exited and the GPU is idle.
         _shaderPanel.Dispose(() =>
         {
-            _factory.Dispose();
-            _device.Dispose();
+            try { _factory.Dispose(); }
+            finally { _device.Dispose(); }
         });
 
         _stopwatch.Stop();

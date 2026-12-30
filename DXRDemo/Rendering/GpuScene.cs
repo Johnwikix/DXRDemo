@@ -5,13 +5,13 @@ using Vortice.Direct3D12;
 
 namespace DXRDemo.Rendering;
 
-// 与 SceneLighting.hlsli 的 InstanceData 保持 160 字节布局；两条管线读取同一实例表。
+// 与 SceneTypes.hlsli 的 Instance 保持 160 字节布局。
 [StructLayout(LayoutKind.Sequential)]
 internal struct GpuSceneInstance
 {
     public uint VertexOffset, IndexOffset, Material, CausticCaster;
     public Matrix4x4 World, Normal;
-    // XY 保持 PT 面积 PDF/首个 emitter；ZW 为光栅混合提议的条件概率，仍为 160 字节实例 ABI。
+    // XY 为面积 PDF 和首个 emitter 的单基索引，ZW 保留。
     public Vector4 EmissionSampling;
 }
 
@@ -46,12 +46,10 @@ internal sealed class GpuScene : GpuResourceOwner
     internal required SceneAsset Asset;
     internal (int Vertex, int Index)[] MeshOffsets = [];
     internal ID3D12Resource Vertices = null!, Indices = null!, Instances = null!, Materials = null!;
-    internal RasterCardBounds[] CardBounds = [];
-    internal ID3D12Resource CardInstanceBounds = null!;
-    internal ID3D12Resource Lights = null!, Emitters = null!, EmitterGroups = null!, EnvironmentTexels = null!;
+    internal ID3D12Resource Lights = null!, Emitters = null!, EnvironmentTexels = null!;
     // CPU SRV 堆供各管线复制；采样器堆只读，可以直接绑定。
     internal ID3D12DescriptorHeap TextureViews = null!, Samplers = null!;
-    internal uint EmitterCount, EmitterGroupCount;
+    internal uint EmitterCount;
     internal float EmitterPower;
     internal bool HasTransmission, HasRefractiveVolumes;
     internal Vector4 CausticBounds;

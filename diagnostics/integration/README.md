@@ -1,26 +1,8 @@
 # Offline RTXPT validation
 
-`--raster` 检查真实 LOD0 光栅：GBuffer/PBR、reverse-Z 与极端 near/far 精度、非零 mesh vertex/index offset、去抖 motion、视锥/镜像/单双面、材质贴图、MASK/BLEND、独立折射快照、CSM/点光/聚光阴影，以及 70 灯簇容量溢出时的能量守恒。
+先构建主应用，再用 `dotnet build diagnostics/integration/IntegrationProbe.csproj -c Release --configfile diagnostics/NuGet.Config` 构建探针。设置 `DXR_DXC_PATH` 指向刚构建的主程序目录中的 dxc.exe，切到探针 exe 目录运行，以便加载 Agility。所有 GPU 模式均要求 D3D12 Error/Corruption 为零。
 
-`--raster-lighting` 是低负载离屏照明回归：128×96、256/128 阴影，验证常量环境 E/π/GGX 能量、SSR 的真实发光面命中/禁用/物体移除/抖动/确定性/resize，以及 12 帧透明棋盘的 NativeTAA 稳定性、最近透明面 depth/motion 与零 alpha guides。无需 AS，D3D12 Error/Corruption 必须为 0。
-
-`--raster-hardware` 要求真实 DXR 执行，在 64×48 的小场景中验证环境几何遮挡、屏幕外墙面的颜色反弹、发光面 MIS、相机后方且被裁剪物体的 Hit Lighting 反射、物体移除、共享 AS、resize，以及太阳/局部光/透明合成组合；D3D12 Error/Corruption 必须为 0。它与 `--raster-lighting` 的无 AS 降级检查分别验收，不把环境占位当作 GI。
-
-`--raster-nrd` 要求真实 `RELAX_DIFFUSE_SPECULAR`：64×48、32 帧、无 TAA，对照同样本双边基线的帧间噪声与平均能量，检查负 viewZ、去抖 motion、8/30 帧历史策略、reset 与 resize。`--raster-nrd-missing` 用于在新进程中临时缺失探针输出 NRD.dll 的回退检查，要求 FSR 仍真实执行；不要移动 External 固定文件。测试后必须恢复 DLL 并核对 SHA-256。详见 [NRD 光栅记录](../../docs/NRD.md#2026-10-30光栅一跳-gi-的独立-relax-上下文)。
-
-`--raster-world` 要求真实世界缓存 GI：三级 16×8×16 网格按 128/64/64 固定更新，合计 16640 个主探针方向/帧（直接光阴影、缓存反馈真实可见性及反射射线另计），检查常量环境、封闭房间、128 帧外部灯漏光反馈、发光网格、屏幕外红墙反弹、表面缓存位置/正反面/epoch、2048 次分层新增着色预算、缓存通道不伪造 NRD hit distance、scroll/camera cut/resize、场景/灯光失效、unlit、1×1 输入及同帧 opaque 快照验证的透明查询。它不以逐像素 GI 为生产路径。`--raster-world-clipmaps` 可单独运行分层查询/远处接收面/滚动验证：GPU 合成探针数据检查层间能量、负坐标、遮挡/过期/实体内细层不提升为粗层，实际追踪检查最远层照明、32 帧全层覆盖、整格滚动/resize 的身份与更新预算。`--raster-sparse` 仅保留此前低分辨率逐像素参考的既有数值对照及近处 CSM/缓存失效测试，不继续作为生产 GI 开发方向。
-
-`--raster-cards` 以 64×48 的实际 GPU 捕获/查询验证材质/位置/padding、mip0/1/2、MASK 孔洞、负缩放、深度区域、光照/场景版本、cut/resize 与 64 页 LRU。独立模式关闭 NRD，保持原阈值并检查 Error/Corruption=0；生产 SDK 信号由 `--raster-world`/`--raster-nrd` 和强制 NRD 的 720p preview 另外验证。LRU 使用投递给同一反馈入口的受控延迟请求，捕获和旧页失效仍实际执行 GPU 命令。
-
-`--raster-cards-compare`（可加 `--bistro --sun-azimuth 135 --sun-elevation 65`）是同进程交错 on/off 消融：同一资产/AS、两套独立可写输出/历史，每种 64 帧、32 暖机＋32 样本，逐帧交换先后顺序；固定零 jitter，不运行公共 TAA/SR/编码/Present，强制 SDK。输出 `*cards-interleaved.json` 的逐帧和分段 p50，避免把独立进程功耗/热度波动直接归因于 Cards。两套诊断实例不构成新的生产场景或后端实现。
-
-`--raster-preview`（可加 `--bistro` 或 `--rainy`，默认 Kitchen）现在默认渲染 8 帧 **1280×720**：纹理上限 1024、阴影 1024/256、环境 1、曝光 0、太阳开启；支持 DXR/SM6.5 时使用世界探针/表面光照缓存和独立 RT 反射，并自动使用可用 NRD，否则为 SSR/环境降级。`--frames 32` 用于缓存暖机和有界测量（舍弃前 16 帧、采样后 16 帧）；默认 8 帧只是冷启动预览。`--require-nrd` 强制 SDK 执行，回退即失败；`--no-nrd` 保留双边基线。`--no-hardware-gi`、`--no-sun`、`--sun-azimuth`、`--sun-elevation` 可用于固定输入消融；`--width`、`--height`、`--frames`、`--texture-size`、`--shadow-size` 有显式上限（当前最多 64 帧）。`--cache-motion` 默认 64 帧，先静止 32 帧，再沿相机右向作幅度 3/4 基础格的正弦往返移动，保存位移峰值和最终图；避免一次长距离平移进入实景墙体；至少 48 帧，传入真实 previous camera，不逐帧 reset；JSON 分别记录静止暖机/运动样本的 p50/p95、三级主探针方向预算、Card 捕获/光照计时和命中/驻留/反馈溢出计数。Bistro 投影检查示例：`./IntegrationProbe.exe --raster-preview --bistro --sun-azimuth 135 --sun-elevation 65`。Kitchen 仅室内灯检查可用 `./IntegrationProbe.exe --raster-preview --no-sun --no-environment --lamps-only --frames 32`；`--lamps-only` 只在该固定资产中移除材质 46 的发光窗，不添加替代灯。`--no-emissive` 是关闭所有发光面的对照。`--no-cards` 保留三级世界/三角形缓存而跳过 atlas 初始化，用于同输入消融。`--gi-divisor 1|2|4` 是反射/NRD 采样尺寸，世界 GI 射线预算不变；`--reference-pixel-gi` 仅为旧算法诊断对照。输出 PNG/JSON 到 ignored `output/raster-validation/`，文件名记录分辨率、照明模式与实际 `-nrd` / `-raw` 状态；三级缓存后缀为 `-world3`，Cards 状态为 `-cards` / `-no-cards`，运动检查追加 `-motion`；启用时额外导出按 generation 核验的 `-card-base.png` / `-card-light.png` 和页元数据，lighting 图只作 HDR 调色查看，不是场景曝光参考；不启用厂商 SR 或持续呈现。
-
-先构建主应用，再用 `dotnet build diagnostics/integration/IntegrationProbe.csproj -c Release --configfile diagnostics/NuGet.Config` 构建探针；**切到探针 exe 所在目录运行**，保证 Agility `./D3D12/` 有效。缩小的阴影预算与有限帧不是生产性能基准；逐帧时间戳和当前缓存/透明限制见[设计第 18 节](../../docs/RASTER_PIPELINE_DESIGN.md#18-2026-11-02实现核对与缓存式-gi)；旧一跳基线见[设计第 16 节](../../docs/RASTER_PIPELINE_DESIGN.md#16-2026-10-30720p-验证与一跳硬件光照基线)。
-
-`--common-frame` 检查共享 LinearFrame 与 NativeTAA 的历史/响应/遮挡失效/cut，SDR/HDR 对照独立 CPU 编码，真实 FSR/XeSS/DLSS SR 与路径 DLSSD（不允许回退），跨管线共享相机/GPU 资源、失败候选、尺寸/HDR 及 WARP 无 AS 出图。WARP 是否报告 DXR 由运行日志给出，不把它当作无 DXR 物理设备的覆盖。所有新增 GPU 模式均要求 D3D12 Error/Corruption=0。
-
-`--raster-scenes` 在 160×100、无 jitter、固定相机下，逐一对照四个封装资产的光栅深度与既有 DxrSceneBackend 主射线。材质副本关闭 alpha/透射以隔离几何；透明由 `--raster` 单独覆盖。深度断言计入 1/256 像素取整误差，薄片遮挡变化使用独立 CPU 三角形固定网格投影/插值复核（相对 4e-6 加绝对 1e-10），不把连续射线深度当成逐位相同的硬件光栅结果。CPU 参考只处理当前回查样本的未跨近面三角形；缺少可验证参考仍触发失败。覆盖率必须超过 .98，各场景有效深度比较超过 100。
+`--common-frame` 检查 LinearFrame 与 NativeTAA 的响应、遮挡失效和相机切换，对照 SDR/HDR 的 CPU 编码，并检查 DXR 上传、加速结构与相机复用、可用的实际 SR/RR、失败候选和尺寸变化。光栅专用探针在 `codex/dxr-raster` 分支维护。
 
 `--optical-queue` 需要 DXR Tier 1.1，检查 RR 原始追踪输入。合成玻璃场景使用 383×239、640×400 两种尺寸，1 SPP、6 次反弹，两种调度各预热 4 帧后取 17 帧追踪 GPU 时间戳中位数，并逐像素核对末帧六张浮点纹理与 D3D12 Error/Corruption。计时不含编译、AS、回读、重建及呈现。
 

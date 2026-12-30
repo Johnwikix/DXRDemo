@@ -1,5 +1,7 @@
 # DXRDemo — WinUI 3 + DirectX 12 Raytracing Demo
 
+当前分支 `codex/dxr-pure` 只提供 DXR 路径追踪。需要在延迟光栅化与路径追踪间切换，或在不支持 DXR 的设备上运行时，请使用 `codex/dxr-raster` 分支。以前保存的光栅入口 ID 在此分支会被忽略，场景与画质选项继续恢复。
+
 一个基于 **WinUI 3 / .NET 11** 的实时 **DirectX 12 光线追踪（DXR）** 演示程序。
 
 从零实现完整 DXR 管线（使用 [Vortice](https://github.com/amerkoleci/Vortice.Windows) 而非 SharpDX），支持：
@@ -99,7 +101,7 @@ A real-time DirectX 12 raytracing demo built on WinUI 3. The full DXR pipeline i
 ## 环境要求 Requirements
 
 - Windows 10 1809+（最低平台版本 10.0.17763.0）
-- 基础光栅需要 D3D12、Shader Model 6.0、Resource Binding Tier 2；路径追踪额外需要 DXR Tier 1.0。启动时分别查询能力，无 DXR 时选择光栅入口。SM 6.9 不可用时使用 `lib_6_5`，是否内联由 DXR Tier 决定。
+- 需要 DXR Tier 1.0 或更高版本。SM 6.9 不可用时回退到 `lib_6_5`，Tier 1.0 走 TraceRay。设备不支持 DXR 时在主窗口给出提示，并保留原设置。
 - HDR10（可选）：需要 Windows HDR 开启的显示器
 - 构建：.NET 11 SDK + Visual Studio 2026（C++ v145 工具集）；x64 还需 PowerShell 7
 
@@ -145,7 +147,7 @@ dotnet build DXRDemo/DXRDemo.csproj -p:Platform=x64 -p:Configuration=Release
 
 ## 设置窗口 Settings（`F1`）
 
-- **渲染程序**（`ShaderSelector`）：当前唯一条目 `RT Demo`（DXR Path Trace，Hailuo-3 / DXR）
+- **渲染程序** 固定为 DXR Path Trace · RTXPT。
 - **场景模型**：RTXPT Kitchen / Bistro 街角 / Convergence Test / 雨后便利店 / 当前已导入的 GLB
 - **降噪**：关闭 / 时间累积 / NRD · RELAX
 - **超分辨率 / 光线重建**：关闭 / FSR 3.1 / XeSS / DLSS / DLSSD；不支持的算法自动禁用
@@ -260,16 +262,6 @@ DXRDemo/                                  解决方案根
    - 深度 / 运动 / 法线粗糙度 / 反应遮罩准备 → 厂商 SR / 自定义 / NRD → 线性输出
    - SDR 编码（sRGB）或 HDR 编码（Rec.2020 / PQ）→ Present
 3. **渐进累积**：时间模式对历史帧 reprojection；运动时保留 32 帧短期历史，静止时持续运行均值，遮挡拒绝或显式重置的像素重新计数
-
----
-
-## 光栅化与硬件 GI 管线设计
-
-实现与核对清单见[现代光栅化、虚拟几何与硬件光追 GI 管线设计](docs/RASTER_PIPELINE_DESIGN.md#18-2026-11-02实现核对与缓存式-gi)。两条管线共享场景、相机、GPU 场景/AS、重建和显示；光栅入口具备 LOD0 分簇延迟 PBR、CSM/局部阴影、前向透明、独立折射快照与重建 guides。
-
-2026-11-02 按要求跳过逐像素漫反射 GI，生产改为固定预算的三级滚动世界探针＋有界 Surface Lighting 复用。光滑/金属反射保持实际 Hit Lighting 和官方 NRD；世界缓存漫反射使用自身滤波，不伪造 NRD 命中距离。近处 CSM 精度/静止复用、室内发光网格重要性采样和 unlit 材质同步修正，使用 720p 有界离屏验证。
-
-三级世界网格与有界 Cards 材质/光照 atlas 已接入；Screen Probe Gather、完整自适应缓存调度、动态 LOD、VSM 和完整混合管线验收仍未完成；[虚拟几何与 VSM 联合设计](docs/VIRTUAL_GEOMETRY_SHADOWS_DESIGN.md) 保留为后续目标。无 DXR 时继续使用 SSR/过滤环境降级。Cards 捕获/查询、mip 与 LRU 见[设计第 20 节](docs/RASTER_PIPELINE_DESIGN.md#20-2026-11-04cards-材质捕获与光照-atlas)；三级覆盖、漏光守卫与运动验证见[设计第 19 节](docs/RASTER_PIPELINE_DESIGN.md#19-2026-11-02三级滚动世界缓存与方向可见性)；早期实现见第 14–18 节，降噪输入见[NRD 光栅记录](docs/NRD.md#2026-11-02世界缓存-gi-与屏幕重建分辨率)。
 
 ---
 

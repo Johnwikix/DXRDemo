@@ -21,16 +21,7 @@
     <Compile Include="SceneSessionProbe.cs" />
     <Compile Include="HudProbe.cs" />
     <Compile Include="GpuSceneCacheProbe.cs" />
-    <Compile Include="RasterProbe.cs" />
-    <Compile Include="RasterLightingProbe.cs" />
-    <Compile Include="RasterHardwareProbe.cs" />
-    <Compile Include="RasterNrdProbe.cs" />
-    <Compile Include="RasterSparseProbe.cs" />
-    <Compile Include="RasterWorldProbe.cs" />
-    <Compile Include="RasterCardsProbe.cs" />
-    <Compile Include="RasterWorldClipmapProbe.cs" />
     <Compile Include="CommonFrameProbe.cs" />
-    <Compile Include="RasterSceneProbe.cs" />
     <Compile Include="GlassReconstructionProbe.cs" />
     <Compile Include="LightingProbe.cs" />
     <Compile Include="OfflineProbe.cs" />
@@ -49,22 +40,13 @@
     <Compile Include="../../DXRDemo/DXR/*.cs" />
     <Compile Include="../../DXRDemo/Rendering/*.cs" />
     <Compile Include="../../DXRDemo/Shaders/RayTrace/*.cs" />
-    <Compile Include="../../DXRDemo/Shaders/Raster/*.cs" />
     <Compile Include="../../DXRDemo/SuperResolution/*.cs" />
     <Compile Include="../../DXRDemo/Camera/*.cs;../../DXRDemo/Scene/*.cs;../../DXRDemo/Assets/Importers/*.cs" />
     <Compile Include="../../DXRDemo/Shaders/ISceneShaderPass.cs;../../DXRDemo/Shaders/IShaderPass.cs;../../DXRDemo/Shaders/ShaderAuthor.cs;../../DXRDemo/Shaders/ShaderCapabilities.cs" />
     <Compile Include="../../DXRDemo/Hdr/IHdrShaderRunner.cs;../../DXRDemo/Hdr/IRenderDiagnostics.cs;../../DXRDemo/Hdr/GpuDiagnostics.cs" />
     <Content Include="../../DXRDemo/Assets/Models/**" Link="Assets/Models/%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="../../Samples/RainyCorner/RainyCorner.glb" Link="Assets/Models/RainyCorner.glb" CopyToOutputDirectory="PreserveNewest" />
-    <Content Include="../../DXRDemo/Shaders/DXR/FrameEffects.hlsl" Link="Shaders/DXR/FrameEffects.hlsl" CopyToOutputDirectory="PreserveNewest" />
-    <Content Include="../../DXRDemo/Shaders/DXR/Reconstruction.hlsl" Link="Shaders/DXR/Reconstruction.hlsl" CopyToOutputDirectory="PreserveNewest" />
-    <Content Include="../../DXRDemo/Shaders/DXR/DisplayOutput.hlsl;../../DXRDemo/Shaders/DXR/CommonReconstruction.hlsl" Link="Shaders/DXR/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
-    <Content Include="../../DXRDemo/Shaders/DXR/StableReconstruction.hlsl" Link="Shaders/DXR/StableReconstruction.hlsl" CopyToOutputDirectory="PreserveNewest" />
-    <Content Include="../../DXRDemo/Shaders/DXR/SceneTrace.hlsl" Link="Shaders/DXR/SceneTrace.hlsl" CopyToOutputDirectory="PreserveNewest" />
-    <Content Include="../../DXRDemo/Shaders/DXR/RasterCards*.hlsl;../../DXRDemo/Shaders/DXR/RasterCards*.hlsli" Link="Shaders/DXR/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
-    <Content Include="../../DXRDemo/Shaders/DXR/SceneLighting.hlsli;../../DXRDemo/Shaders/DXR/RasterWorldContract.hlsl" Link="Shaders/DXR/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
-    <Content Include="../../DXRDemo/Shaders/DXR/RasterUpscaleCore.hlsli;../../DXRDemo/Shaders/DXR/RasterHardwareUpscaleFallback.hlsl;../../DXRDemo/Shaders/DXR/RasterSurfaceCache.hlsl;../../DXRDemo/Shaders/DXR/RasterWorldCache.hlsli;../../DXRDemo/Shaders/DXR/RasterWorldBlend.hlsl;../../DXRDemo/Shaders/DXR/RasterWorldUpdate.hlsli;../../DXRDemo/Shaders/DXR/RasterHardwareSampling.hlsl;../../DXRDemo/Shaders/DXR/RasterHardwareUpscale.hlsl;../../DXRDemo/Shaders/DXR/RasterHardwareNrd.hlsl;../../DXRDemo/Shaders/DXR/RasterHardware.hlsl;../../DXRDemo/Shaders/DXR/RasterHardwareResolve.hlsl;../../DXRDemo/Shaders/DXR/SceneRayCore.hlsli;../../DXRDemo/Shaders/DXR/SceneVisibility.hlsli;../../DXRDemo/Shaders/DXR/Raster.hlsl;../../DXRDemo/Shaders/DXR/SceneTypes.hlsli;../../DXRDemo/Shaders/DXR/SceneEnvironment.hlsli" Link="Shaders/DXR/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
-    <Content Include="../../DXRDemo/Shaders/DXR/Path*.hlsli" Link="Shaders/DXR/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="../../DXRDemo/Shaders/DXR/*.hlsl;../../DXRDemo/Shaders/DXR/*.hlsli" Link="Shaders/DXR/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="../../DXRDemo/Shaders/DXR/RTXPT/*.hlsli" Link="Shaders/DXR/RTXPT/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="../../DXRDemo/Licenses/RTXPT.txt" Link="Licenses/RTXPT.txt" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>

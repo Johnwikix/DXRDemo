@@ -7,7 +7,7 @@
         <StackPanel Padding="24" Spacing="20">
             <TextBlock Text="渲染设置" Style="{ThemeResource TitleTextBlockStyle}" />
             <TextBlock Text="修改即时生效。拖动场景旋转，滚轮缩放。" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-            <ComboBox x:Name="ShaderSelector" x:FieldModifier="internal" Header="渲染程序" DisplayMemberPath="DisplayName" HorizontalAlignment="Stretch" AutomationProperties.AutomationId="ShaderSelector" />
+            <TextBlock Text="DXR Path Trace · RTXPT" AutomationProperties.AutomationId="PipelineName" />
             <StackPanel x:Name="RayTraceParamBar" x:FieldModifier="internal" Spacing="16">
                 <ComboBox x:Name="ModelSelector" x:FieldModifier="internal" Header="场景模型" HorizontalAlignment="Stretch" AutomationProperties.AutomationId="ModelSelector" />
                 <ComboBox x:Name="DenoiserSelector" x:FieldModifier="internal" Header="降噪" HorizontalAlignment="Stretch" AutomationProperties.AutomationId="DenoiserSelector">
