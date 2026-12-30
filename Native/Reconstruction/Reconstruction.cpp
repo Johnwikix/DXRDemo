@@ -390,7 +390,8 @@ API int ReconstructionExecute(Context* ctx, ID3D12GraphicsCommandList* commands,
 
 API void ReconstructionDestroy(Context* context) noexcept { delete context; }
 
-API int ReconstructionExecuteDlssd(Context* ctx, ID3D12GraphicsCommandList* commands, const RayReconstructionFrame* frame) noexcept
+API int ReconstructionExecuteDlssdV2(Context* ctx, ID3D12GraphicsCommandList* commands,
+    const RayReconstructionFrame* frame, ID3D12Resource* reflectionMotion) noexcept
 {
     if (!ctx || ctx->mode != 6 || !commands || !frame || !frame->diffuseAlbedo || !frame->specularAlbedo ||
         !frame->normalRoughness || !frame->specularHitDistance) return -1;
@@ -403,6 +404,7 @@ API int ReconstructionExecuteDlssd(Context* ctx, ID3D12GraphicsCommandList* comm
         args.pInDiffuseAlbedo = frame->diffuseAlbedo; args.pInSpecularAlbedo = frame->specularAlbedo;
         args.pInNormals = frame->normalRoughness; // World-space unit normals, linear roughness in alpha.
         args.pInSpecularHitDistance = frame->specularHitDistance;
+        args.pInMotionVectorsReflections = reflectionMotion;
         args.pInWorldToViewMatrix = const_cast<float*>(frame->worldToView);
         args.pInViewToClipMatrix = const_cast<float*>(frame->viewToClip);
         args.InJitterOffsetX = f.jitterX; args.InJitterOffsetY = f.jitterY;
@@ -414,3 +416,8 @@ API int ReconstructionExecuteDlssd(Context* ctx, ID3D12GraphicsCommandList* comm
     catch (...) { return -100; }
 }
 
+// Preserve the 240-byte ABI. V2 borrows the motion texture separately.
+API int ReconstructionExecuteDlssd(Context* ctx, ID3D12GraphicsCommandList* commands, const RayReconstructionFrame* frame) noexcept
+{
+    return ReconstructionExecuteDlssdV2(ctx, commands, frame, nullptr);
+}

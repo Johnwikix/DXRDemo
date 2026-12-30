@@ -17,6 +17,7 @@
     <PackageReference Include="Vortice.Mathematics" Version="2.1.1" />
     <Compile Include="Probe.cs" />
     <Compile Include="ReconstructionProbe.cs" />
+    <Compile Include="ReflectionMotionProbe.cs" />
     <Compile Include="SceneProbe.cs" />
     <Compile Include="SceneSessionProbe.cs" />
     <Compile Include="HudProbe.cs" />

@@ -17,13 +17,14 @@ cbuffer FrameConstants : register(b0)
     float4 Projection;      // tan(vertical FOV / 2), near, far, PBR scene
     float4 PreviousProjection; // previous tan(vertical FOV / 2), near, far, use REBLUR for primary SH
     float4 Lighting;        // separate mesh direct light, transparent pass, temporal SR, OptiX residual
-    float4 GlassControl;    // reset glass on any unjittered camera or explicit history change
+    float4 GlassControl;    // x: reset glass history, y: generate DLSSD reflection motion
 };
 
 Texture2D<float4> Raw : register(t0);
 Texture2D<float4> Normals : register(t1);
 Texture2D<float4> Surfaces : register(t2); // world position + ray distance; sky direction + -1
 Texture2D<float4> History : register(t3);  // native radiance / SR lighting + previous view depth (-1 for sky)
+Texture2D<float2> PrimaryMotion : register(t4);
 Texture2D<float4> Reconstructed : register(t5);
 Texture2D<float4> PbrDiffuse : register(t6);
 Texture2D<float4> PbrSpecular : register(t7);
@@ -60,21 +61,44 @@ RWTexture2D<uint2> NextGlassSampleCounts : register(u10);
 RWTexture2D<float4> NextGlassCompensation : register(u11);
 RWTexture2D<uint2> NextTemporalSampleCounts : register(u12);
 
-[numthreads(8, 8, 1)]
-void PrepareRr(uint3 tid : SV_DispatchThreadID)
-{
-    if (any(tid.xy >= uint2(Size.xy))) return;
-    float4 guide = FloatNormalRoughness[tid.xy];
-    PackedSpecular[tid.xy] = float4(normalize(guide.xyz), saturate(guide.w));
-    SpecularHitDistance[tid.xy] = max(PbrSpecularGuide[tid.xy].a, 0);
-}
-
 float2 Project(float3 direction, float3 forward, float3 right, float3 up, float tanHalfFov)
 {
     float z = max(dot(direction, forward), 0.00001);
     float2 ndc = float2(dot(direction, right) / (z * (Size.x / Size.y) * tanHalfFov),
                         dot(direction, up) / (z * tanHalfFov));
     return float2((ndc.x + 1) * 0.5, (1 - ndc.y) * 0.5) * Size.xy;
+}
+
+// 静态几何：把理想镜面命中关于切平面反射，虚像位于入射线的延长线上。
+// 两个无抖动相机对同一世界点作投影，输出上一帧减当前帧的输入像素位移。
+float2 ReflectedMotion(int2 p,float roughness,float hitDistance) {
+    if(Control.x!=0) return 0;
+    float2 fallback=PrimaryMotion[p];
+    float4 surface=Surfaces[p];
+    // 玻璃已有自己的虚面。覆盖变化、粗糙表面、天空和镜面未命中沿用主运动。
+    if(surface.w<=0 || roughness>=.35 || PbrAlbedo[p].a>0 || !(hitDistance>0 && hitDistance<Projection.z))
+        return fallback;
+    float3 incident=surface.xyz-CameraOrigin.xyz;
+    float3 current=incident+normalize(incident)*hitDistance;
+    float3 previous=current+(CameraOrigin.xyz-PreviousOrigin.xyz);
+    float z=dot(current,CameraForward.xyz),oldZ=dot(previous,PreviousForward.xyz);
+    if(!(z>Projection.y && z<Projection.z && oldZ>PreviousProjection.y && oldZ<PreviousProjection.z))
+        return fallback;
+    float2 here=Project(current,CameraForward.xyz,CameraRight.xyz,CameraUp.xyz,Projection.x);
+    float2 there=Project(previous,PreviousForward.xyz,PreviousRight.xyz,PreviousUp.xyz,PreviousProjection.x);
+    float2 velocity=there-here;
+    return all(isfinite(velocity))?clamp(velocity,-32700,32700):fallback;
+}
+
+[numthreads(8, 8, 1)]
+void PrepareRr(uint3 tid : SV_DispatchThreadID)
+{
+    if (any(tid.xy >= uint2(Size.xy))) return;
+    float4 guide = FloatNormalRoughness[tid.xy];
+    PackedSpecular[tid.xy] = float4(normalize(guide.xyz), saturate(guide.w));
+    float distance=max(PbrSpecularGuide[tid.xy].a, 0);
+    SpecularHitDistance[tid.xy] = distance;
+    if(GlassControl.y!=0) Motion[tid.xy]=ReflectedMotion(tid.xy,guide.w,distance);
 }
 
 bool HistoryDepthMatches(float depth, float previousZ, bool sky)

@@ -205,7 +205,7 @@ internal sealed unsafe class ReconstructionService : IDisposable
     }
 
     internal ID3D12Resource Record(ID3D12GraphicsCommandList4 commands, in LinearFrame frame,
-        NativeReconstruction.RayReconstructionFrame? rayReconstruction = null)
+        NativeReconstruction.RayReconstructionFrame? rayReconstruction = null, nint reflectionMotion = 0)
     {
         if (frame.Width != Status.InputWidth || frame.Height != Status.InputHeight)
             throw new InvalidOperationException("LinearFrame 尺寸与有效重建配置不一致。");
@@ -258,7 +258,9 @@ internal sealed unsafe class ReconstructionService : IDisposable
                 // RR 的 Color 是原始 noisy radiance，不能替换成路径降噪输出。
                 native.Color = rr.Common.Color;
                 rr.Common = native;
-                result = NativeReconstruction.ExecuteDlssd(_context, commands.NativePointer, &rr);
+                result = reflectionMotion == 0
+                    ? NativeReconstruction.ExecuteDlssd(_context, commands.NativePointer, &rr)
+                    : NativeReconstruction.ExecuteDlssdV2(_context, commands.NativePointer, &rr, reflectionMotion);
             }
             else
                 result = NativeReconstruction.Execute(_context, commands.NativePointer, &native);

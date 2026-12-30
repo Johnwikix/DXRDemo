@@ -28,6 +28,9 @@ internal static unsafe partial class NativeReconstruction
     [LibraryImport("DXRDemo.Reconstruction", EntryPoint = "ReconstructionExecuteDlssd")]
     internal static partial int ExecuteDlssd(nint context, nint commands, RayReconstructionFrame* frame);
 
+    [LibraryImport("DXRDemo.Reconstruction", EntryPoint = "ReconstructionExecuteDlssdV2")]
+    internal static partial int ExecuteDlssdV2(nint context, nint commands, RayReconstructionFrame* frame, nint reflectionMotion);
+
     [LibraryImport("DXRDemo.Reconstruction", EntryPoint = "ReconstructionNgxDiagnostic")]
     internal static partial nint NgxDiagnostic();
 

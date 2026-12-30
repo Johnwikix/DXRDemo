@@ -15,6 +15,7 @@ if (args.Contains("--scene-session")) { await SceneSessionProbe.Run(); return; }
 if (args.Contains("--scene-session-gpu")) { await SceneSessionProbe.RunGpu(); return; }
 if (args.Contains("--gpu-scene-cache")) { GpuSceneCacheProbe.Run(); return; }
 if (args.Contains("--scene-core")) { DxrDevice.TryActivateAgilityRuntime(); await SceneProbe.Run(materialOnly: true); return; }
+if (args.Contains("--rr-motion")) { ReflectionMotionProbe.Run(); return; }
 if (args.Contains("--common-frame")) { CommonFrameProbe.Run(); return; }
 if (args.Contains("--nrd-motion")) { DxrDevice.TryActivateAgilityRuntime(); NrdMotionProbe.Run(args); return; }
 if (args.Contains("--temporal-convergence")) { TemporalConvergenceProbe.Run(); return; }

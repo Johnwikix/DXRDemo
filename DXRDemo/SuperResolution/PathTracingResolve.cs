@@ -65,6 +65,8 @@ internal sealed unsafe class PathTracingResolve : IDisposable
     private readonly ID3D12Resource[] _temporalSampleCounts = new ID3D12Resource[2];
     private readonly ID3D12Resource?[] _pbrInputs = new ID3D12Resource?[12];
     private ID3D12Resource _rrNormals = null!, _rrHitDistance = null!;
+    private ID3D12Resource? _rrReflectionMotion;
+    private bool _reflectionMotionEnabled = Environment.GetEnvironmentVariable("DXR_RR_REFLECTION_MOTION") != "0";
     private readonly ID3D12Resource[] _history = new ID3D12Resource[2];
     private ID3D12Resource? _raw, _normals, _surfaces;
     private ID3D12Resource? _nrdNormals;
@@ -236,6 +238,15 @@ internal sealed unsafe class PathTracingResolve : IDisposable
             {
                 _rrNormals = Texture(width, height, Format.R16G16B16A16_Float);
                 _rrHitDistance = Texture(width, height, Format.R32_Float);
+                if (_reflectionMotionEnabled)
+                {
+                    try { _rrReflectionMotion = Texture(width, height, Format.R16G16_Float); }
+                    catch (Exception error) when (error is OutOfMemoryException ||
+                        error is SharpGen.Runtime.SharpGenException native && unchecked((uint)native.ResultCode.Code) == 0x8007000E)
+                    {
+                        message += "；显存不足，跳过额外反射运动。";
+                    }
+                }
             }
             if (useNrd)
             {
@@ -422,6 +433,12 @@ internal sealed unsafe class PathTracingResolve : IDisposable
         if (pbr != null)
         {
             if (_nrdNormals != null) Srv(1, 12, _nrdNormals);
+            if (_rrReflectionMotion != null)
+            {
+                Srv(3, 2, _surfaces);
+                Srv(3, 4, _motion);
+                Uav(3, 2, _rrReflectionMotion);
+            }
             _pbrInputs[0] = pbr.Diffuse.Resource;
             _pbrInputs[1] = pbr.Specular.Resource;
             _pbrInputs[2] = pbr.Albedo.Resource;
@@ -516,7 +533,7 @@ internal sealed unsafe class PathTracingResolve : IDisposable
             Projection = new(MathF.Tan(camera.VerticalFov * .5f), camera.Near, camera.Far, pbr != null ? 1 : 0),
             PreviousProjection = new(MathF.Tan(_previousCamera.VerticalFov * .5f), _previousCamera.Near, _previousCamera.Far, _reblurActive ? 1 : 0),
             Lighting = new(directLight != null ? 1 : 0, 0, Active != ReconstructionMode.Off ? 1 : 0, useOptix && Active != ReconstructionMode.Off ? 1 : 0),
-            GlassControl = new(resetGlass ? 1 : 0, 0, 0, 0)
+            GlassControl = new(resetGlass ? 1 : 0, _rrReflectionMotion != null ? 1 : 0, 0, 0)
         };
         *(Constants*)_constantPointer = data;
         data.Lighting.Y = transparentBackend != null ? 1 : 0;
@@ -754,10 +771,14 @@ internal sealed unsafe class PathTracingResolve : IDisposable
                 Transition(_nrdNormals, ResourceStates.UnorderedAccess, ResourceStates.NonPixelShaderResource);
                 Transition(_rrNormals, ResourceStates.NonPixelShaderResource, ResourceStates.UnorderedAccess);
                 Transition(_rrHitDistance, ResourceStates.NonPixelShaderResource, ResourceStates.UnorderedAccess);
+                if (_rrReflectionMotion != null)
+                    Transition(_rrReflectionMotion, ResourceStates.NonPixelShaderResource, ResourceStates.UnorderedAccess);
                 Bind(3, _prepareRr, 0);
                 _gpu.CommandList.Dispatch((uint)(InputWidth + 7) / 8, (uint)(InputHeight + 7) / 8, 1);
                 Transition(_rrNormals, ResourceStates.UnorderedAccess, ResourceStates.NonPixelShaderResource);
                 Transition(_rrHitDistance, ResourceStates.UnorderedAccess, ResourceStates.NonPixelShaderResource);
+                if (_rrReflectionMotion != null)
+                    Transition(_rrReflectionMotion, ResourceStates.UnorderedAccess, ResourceStates.NonPixelShaderResource);
                 Transition(_nrdNormals, ResourceStates.NonPixelShaderResource, ResourceStates.UnorderedAccess);
                 rr = new NativeReconstruction.RayReconstructionFrame
                 {
@@ -772,7 +793,7 @@ internal sealed unsafe class PathTracingResolve : IDisposable
             }
             LastFrame = new(input, _depth, _motion, _reactive, InputWidth, InputHeight,
                 camera, jitter, _previousJitter, seconds, _reset, Revisions: revisions);
-            input = _reconstruction.Record(_gpu.CommandList, LastFrame, rr);
+            input = _reconstruction.Record(_gpu.CommandList, LastFrame, rr, _rrReflectionMotion?.NativePointer ?? 0);
             _display.Record(_gpu.CommandList, input, target, hdr, exposure, toneMap: pbr != null);
             _reconstruction.Complete(_gpu.CommandList);
             Transition(_raw!, ResourceStates.NonPixelShaderResource, ResourceStates.UnorderedAccess);
@@ -789,6 +810,17 @@ internal sealed unsafe class PathTracingResolve : IDisposable
             _frame++;
             _reset = false;
             return true;
+        }
+        catch (Exception e) when (_rrReflectionMotion != null && e is EntryPointNotFoundException or VendorReconstructionException)
+        {
+            // 不在同一条可能已写入厂商命令的列表上重试。废弃录制并重置历史，
+            // 下一帧使用原版 DLSSD 入口；再次失败仍按既有策略降级。
+            Discard();
+            _reflectionMotionEnabled = false;
+            _configured = false;
+            Reset();
+            Publish(Active, InputWidth, InputHeight, $"反射运动不可用，下一帧重试标准 DLSSD。{e.Message}");
+            return false;
         }
         catch (Exception e)
         {
@@ -879,7 +911,7 @@ internal sealed unsafe class PathTracingResolve : IDisposable
         }
         cleanup.Release(_stablePlanes);
         _stablePlanes = null;
-        _nrdNormals = null;
+        _nrdNormals = _rrReflectionMotion = null;
         _raw = _normals = _surfaces = null;
         _boundRaw = null;
         _boundPbr = null;
