@@ -81,6 +81,9 @@ void DirectClassic(Surface s,float3 v,inout uint rng,AreaProposal proposal,inout
         }
     }
 }
+#if DXR_SHARC
+#include "PathSharc.hlsli"
+#endif
 #include "SceneLighting.hlsli"
 #include "PathStablePlanes.hlsli"
 
@@ -372,6 +375,17 @@ void RenderPixel(bool transparentPass,bool solidRr=false,bool opticalRr=false) {
             if(bounce==0 || sharpDetail) sumE+=path.throughput*radiance;
             else AccumulatePath(path.throughput*radiance,firstLobe,firstDirection,factorD,factorS,sumD,sumS,momentD,momentS,plane,stableReflection,stableTransmission);
             if(m.flags.w!=0) break;
+#if DXR_SHARC
+            [branch] if(RadianceSettings.x>0 && !transparentPass && bounce==1 && firstLobe==0 && path.mediumCount==0) {
+                float3 indirect;
+                if(CachedIndirect(s,indirect)) {
+                    float3 value=path.throughput*indirect;
+                    value*=FireflyWeight(value,path.fireflyK);
+                    AccumulatePath(value,firstLobe,firstDirection,factorD,factorS,sumD,sumS,momentD,momentS,plane,stableReflection,stableTransmission);
+                    break;
+                }
+            }
+#endif
             float3 directD,directS,unfiltered,directMomentD,directMomentS;
             // At the depth limit there is no competing continuation sample for MIS.
             s.bsdfSampling=bounce+1<(uint)Control.y?1:0;

@@ -23,7 +23,10 @@ internal static class OfflineProbe
         bool bistro = args.Contains("--bistro");
         if (bistro && convergence) throw new ArgumentException("Choose either --bistro or --convergence.");
         bool contracts = args.Contains("--contracts"), production = args.Contains("--production");
-        bool stable = args.Contains("--stable"), nrd = args.Contains("--nrd");
+        bool reblur = args.Contains("--reblur");
+        if (reblur && (contracts || cpuOnly)) throw new ArgumentException("--reblur requires a rendered PBR scene.");
+        bool stable = args.Contains("--stable"), nrd = args.Contains("--nrd") || reblur;
+        var denoiser = reblur ? RayTraceDenoiserMode.NrdReblur : RayTraceDenoiserMode.NrdRelax;
         bool rr = args.Contains("--rr-4k"), motion = args.Contains("--motion");
         bool dlss = args.Contains("--dlss-4k") || rr;
         if (rr && (nrd || stable)) throw new ArgumentException("Ray Reconstruction consumes raw signals; omit --nrd and --stable.");
@@ -122,10 +125,11 @@ internal static class OfflineProbe
         {
             var mode = rr ? ReconstructionMode.DlssRayReconstruction : dlss ? ReconstructionMode.Dlss : ReconstructionMode.Off;
             reconstruction.Configure(mode, dlss ? 50 : 100,
-                dlss ? 3840 : width, dlss ? 2160 : height, nrd, true);
+                dlss ? 3840 : width, dlss ? 2160 : height, nrd, true, reblur: reblur);
             if (dlss) Require(reconstruction.Status.Active == mode && reconstruction.InputWidth == width && reconstruction.InputHeight == height,
                 "Explicit 4K DLSS / 50% input configuration unavailable.");
             if (nrd) Require(reconstruction.Status.NrdActive, "NRD is unavailable for the explicit --nrd check.");
+            Require(reconstruction.Status.ReblurActive == reblur, reconstruction.Status.Message);
             reconstruction.PrepareStablePlanes();
         }
         double setupMilliseconds = timer.Elapsed.TotalMilliseconds;
@@ -134,7 +138,7 @@ internal static class OfflineProbe
             const int warmup = 16, orbitEnd = 32, panEnd = 40, fovEnd = 56;
             int frameCount = Option("--motion-frames", 64, 256);
             if (frameCount <= fovEnd) throw new ArgumentException("--motion-frames must be at least 57 to cover every camera phase, including stopped history recovery.");
-            string motionName = "";
+            string motionName = reblur ? "reblur" : "";
             int motionNameArgument = Array.IndexOf(args, "--motion-name");
             if (motionNameArgument >= 0)
             {
@@ -160,7 +164,7 @@ internal static class OfflineProbe
                 backend.Trace(current, frame, samples, bounces, jitter, 1, raw, normals, surfaces, guide, signals,
                     rayReconstruction: false, opaqueForNrd: true);
                 var motionTimer = Stopwatch.StartNew();
-                Require(reconstruction.Execute(raw, normals, surfaces, target!, default, 3, jitter, RayTraceDenoiserMode.NrdRelax,
+                Require(reconstruction.Execute(raw, normals, surfaces, target!, default, 3, jitter, denoiser,
                     HdrRenderParameters.Default, 1.0 / 60, guide, current, signals, exposure: exposureStops, transparentBackend: backend),
                     reconstruction.Status.Message);
                 Require(reconstruction.Status.NrdActive && reconstruction.NrdDispatchCount > 5, "Motion sequence silently fell back from NRD.");
@@ -197,7 +201,7 @@ internal static class OfflineProbe
             }
             Require(backend.TraceDispatchCount == frameCount && backend.PhotonBuildCount == 0, "Motion sequence frame contract violated");
             var motionResult = new { scene = asset.Name, gpu = GpuName(device), width, height, outputWidth = target!.Width, outputHeight = target.Height,
-                samples, bounces, textureLimit, frames = frameCount, stablePlanes = true, nrd = true, dlss,
+                samples, bounces, textureLimit, frames = frameCount, stablePlanes = true, nrd = true, reblur, dlss,
                 temporalValidation = true, maxMotionError, frameDetails = frames };
             string motionJson = JsonSerializer.Serialize(motionResult, new JsonSerializerOptions { WriteIndented = true });
             File.WriteAllText(Path.Combine(motionDirectory, "motion.json"), motionJson);
@@ -215,8 +219,9 @@ internal static class OfflineProbe
         if (reconstruction != null)
         {
             var reconstructionTimer = Stopwatch.StartNew();
-            Require(reconstruction.Execute(raw, normals, surfaces, target!, default, 3, default, RayTraceDenoiserMode.NrdRelax,
+            Require(reconstruction.Execute(raw, normals, surfaces, target!, default, 3, default, denoiser,
                 HdrRenderParameters.Default, 1.0 / 30, guide, camera, signals, exposure: exposureStops, transparentBackend: backend), reconstruction.Status.Message);
+            if (reblur) Require(reconstruction.Status.ReblurActive && reconstruction.NrdDispatchCount > 5, "REBLUR did not execute.");
             reconstructionMilliseconds = reconstructionTimer.Elapsed.TotalMilliseconds;
             reconstructionGpuMilliseconds = reconstruction.GpuMilliseconds;
         }
@@ -317,6 +322,7 @@ internal static class OfflineProbe
         }
         string directory = Path.GetFullPath("output/rtxpt-offline"); Directory.CreateDirectory(directory);
         string name = (bistro ? "bistro" : convergence ? "convergence" : "kitchen") + (production ? "-production" : "") + (asset.EnvironmentMap != null ? "-hdr" : "") + (stable ? "-planes" : "") + (rr ? "-rr" : "");
+        if (reblur) name += "-reblur";
         SceneProbe.WritePng(Path.Combine(directory, name + ".png"), width, height, rgba);
         if (denoisedRgba != null) SceneProbe.WritePng(Path.Combine(directory, name + "-nrd.png"), width, height, denoisedRgba);
         if (outputRgba != null) SceneProbe.WritePng(Path.Combine(directory, name + "-4k.png"), 3840, 2160, outputRgba);
@@ -326,7 +332,7 @@ internal static class OfflineProbe
             textureGpuBytes = asset.Textures.Sum(t => (t.Bc7Mips ?? t.Mips).Sum(m => (long)m.Length)),
             frames = backend.TraceDispatchCount, photonPasses = backend.PhotonBuildCount,
             referenceMode = backend.ReferenceMode, adaptiveLighting = production, hdrEnvironment = asset.EnvironmentMap != null,
-            stablePlanes = stable, nrd, rayReconstruction = rr, reflectionPixels, transmissionPixels, virtualGuidePixels,
+            stablePlanes = stable, nrd, reblur, rayReconstruction = rr, reflectionPixels, transmissionPixels, virtualGuidePixels,
             meanRadiance = energy / (width * height * 3), hitPixels, invalidSignals, maxRecompositionError,
             setupMilliseconds, frameMilliseconds, traceGpuMilliseconds = backend.TraceGpuMilliseconds, reconstructionMilliseconds,
             reconstructionGpuMilliseconds, inlineTraversal = backend.InlineTraversalActive, serRequested = backend.ReorderThreads, serActive = backend.SerActive,

@@ -3,7 +3,7 @@ using System.Runtime.InteropServices;
 
 namespace DXRDemo.SuperResolution;
 
-/// <summary>Declares the full NRD RELAX dispatch adapter and its borrowed-resource frame contract.</summary>
+/// <summary>Declares the full NRD RELAX / REBLUR dispatch adapter and its borrowed-resource frame contract.</summary>
 internal static unsafe partial class NativeNrd
 {
     // Preserve stationary convergence while limiting low-SPP history lag during camera motion.
@@ -32,6 +32,8 @@ internal static unsafe partial class NativeNrd
     internal static partial int Create(nint device, uint width, uint height, out nint context);
     [LibraryImport("DXRDemo.Reconstruction", EntryPoint = "NrdCreatePbr")]
     internal static partial int CreatePbr(nint device, uint width, uint height, out nint context);
+    [LibraryImport("DXRDemo.Reconstruction", EntryPoint = "NrdCreateReblur")]
+    internal static partial int CreateReblur(nint device, uint width, uint height, out nint context);
     [LibraryImport("DXRDemo.Reconstruction", EntryPoint = "NrdCreateOpticalPair")]
     internal static partial int CreateOpticalPair(nint device, uint width, uint height, out nint reflection, out nint transmission);
     [LibraryImport("DXRDemo.Reconstruction", EntryPoint = "NrdCreateRadiance")]

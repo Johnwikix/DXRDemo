@@ -13,6 +13,8 @@ void Check(bool condition, ReadOnlySpan<char> message)
 }
 
 Check(AppSettingsStore.Load(path) is null, "Missing settings must use defaults.");
+Check(AppSettingsStore.DenoiserSelection(new() { DenoiserMode = 4, DenoiserCatalogVersion = 1 }) == 4, "REBLUR selection must survive restore.");
+Check(AppSettingsStore.DenoiserSelection(new() { DenoiserMode = 5, DenoiserCatalogVersion = 1 }) == null, "Unknown denoiser must be ignored.");
 Check(AppSettingsStore.DenoiserSelection(new() { DenoiserMode = 3 }) == 2, "Legacy NRD index 3 must not become OptiX.");
 Check(AppSettingsStore.DenoiserSelection(new() { DenoiserMode = 3, DenoiserCatalogVersion = 1 }) == 3, "New OptiX selection must survive restore.");
 Check(AppSettingsStore.SceneSelection(new() { SceneCatalogVersion = 1, SceneIndex = 0 }).Index == 1, "Legacy mesh index 0 must fall back to Kitchen.");

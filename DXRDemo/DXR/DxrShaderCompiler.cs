@@ -133,13 +133,16 @@ public sealed class DxrShaderCompiler : IDisposable
     public void CompileLibrary(string entryHlsl, bool useShaderModel69 = false, bool inlineTraversal = false, bool reorderThreads = false)
         => Compile(entryHlsl, useShaderModel69 ? "lib_6_9" : "lib_6_5", null, inlineTraversal, useShaderModel69, reorderThreads);
 
+    internal void CompileSharcLibrary(string entryHlsl, bool model69, string directory)
+        => Compile(entryHlsl, model69 ? "lib_6_9" : "lib_6_6", null, true, model69, false, directory);
+
     /// <summary>Compiles a compute entry point for reconstruction preparation or output encoding.</summary>
     /// <param name="entryHlsl">The HLSL source path.</param>
     /// <param name="entryPoint">The compute shader entry point.</param>
     public void CompileCompute(string entryHlsl, string entryPoint)
         => Compile(entryHlsl, "cs_6_0", entryPoint);
 
-    private void Compile(string entryHlsl, string profile, string? entryPoint, bool inlineTraversal = false, bool useShaderModel69 = false, bool reorderThreads = false)
+    private void Compile(string entryHlsl, string profile, string? entryPoint, bool inlineTraversal = false, bool useShaderModel69 = false, bool reorderThreads = false, string? sharcDirectory = null)
     {
         if (!File.Exists(entryHlsl))
             throw new FileNotFoundException("HLSL not found.", entryHlsl);
@@ -164,6 +167,12 @@ public sealed class DxrShaderCompiler : IDisposable
             psi.ArgumentList.Add("-D"); psi.ArgumentList.Add($"DXR_SHADER_MODEL_69={(useShaderModel69 ? 1 : 0)}");
             psi.ArgumentList.Add("-D"); psi.ArgumentList.Add($"DXR_INLINE_TRAVERSAL={(inlineTraversal ? 1 : 0)}");
             psi.ArgumentList.Add("-D"); psi.ArgumentList.Add($"DXR_REORDER_THREADS={(inlineTraversal && useShaderModel69 && reorderThreads ? 1 : 0)}");
+            if (sharcDirectory != null)
+            {
+                psi.ArgumentList.Add("-enable-16bit-types");
+                psi.ArgumentList.Add("-I"); psi.ArgumentList.Add(sharcDirectory);
+                psi.ArgumentList.Add("-D"); psi.ArgumentList.Add("DXR_SHARC=1");
+            }
             if (entryPoint != null) { psi.ArgumentList.Add("-E"); psi.ArgumentList.Add(entryPoint); }
             psi.ArgumentList.Add(entryHlsl);
 

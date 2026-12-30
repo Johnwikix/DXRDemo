@@ -162,7 +162,7 @@ struct NrdContext {
     uint8_t* mapped = nullptr;
     uint32_t width = 0, height = 0, stride = 0, descriptorsPerSet = 0, constantStride = 0, maxSets = 0;
     uint32_t dispatchCount = 0, configuredMaxFrames = 0;
-    bool sh = false, combined = false, settingsInitialized = false;
+    bool sh = false, combined = false, reblur = false, settingsInitialized = false;
     ~NrdContext() {
         if (mapped) constants->Unmap(0, nullptr);
         if (instance) api.destroy(*instance);
@@ -186,6 +186,28 @@ struct NrdContext {
     }
     void SetSettings(uint32_t maxFrames) {
         if (settingsInitialized && configuredMaxFrames == maxFrames) return;
+        if (reblur) SetReblurSettings(maxFrames);
+        else SetRelaxSettings(maxFrames);
+        configuredMaxFrames = maxFrames; settingsInitialized = true;
+    }
+    void SetReblurSettings(uint32_t maxFrames) {
+        nrd::ReblurSettings settings{};
+        if (maxFrames) settings.maxAccumulatedFrameNum = std::min(maxFrames, nrd::REBLUR_MAX_HISTORY_FRAME_NUM);
+        settings.maxFastAccumulatedFrameNum = std::min(5u, settings.maxAccumulatedFrameNum);
+        settings.historyFixFrameNum = std::min(3u, settings.maxFastAccumulatedFrameNum - 1);
+        settings.hitDistanceReconstructionMode = nrd::HitDistanceReconstructionMode::AREA_3X3;
+        settings.enableAntiFirefly = false;
+        settings.diffusePrepassBlurRadius = 2.0f;
+        settings.specularPrepassBlurRadius = 4.0f;
+        settings.minBlurRadius = 0.35f;
+        settings.maxBlurRadius = 12.0f;
+        settings.lobeAngleFraction = 0.09f;
+        settings.roughnessFraction = 0.09f;
+        settings.planeDistanceSensitivity = 0.009f;
+        settings.convergenceSettings.s = 1.6f;
+        Check(api.settings(*instance, denoiserId, &settings), "Configure NRD REBLUR");
+    }
+    void SetRelaxSettings(uint32_t maxFrames) {
         nrd::RelaxSettings settings{};
         settings.enableAntiFirefly = true;
         if (maxFrames) {
@@ -196,14 +218,16 @@ struct NrdContext {
         }
         if (combined) settings.hitDistanceReconstructionMode = nrd::HitDistanceReconstructionMode::AREA_3X3;
         Check(api.settings(*instance, denoiserId, &settings), "Configure NRD RELAX");
-        configuredMaxFrames = maxFrames; settingsInitialized = true;
     }
-    void Initialize(ID3D12Device* gpu, uint32_t w, uint32_t h, bool pbr = false, bool radiancePbr = false,
+    void Initialize(ID3D12Device* gpu, uint32_t w, uint32_t h, nrd::Denoiser kind = nrd::Denoiser::RELAX_DIFFUSE,
         NrdContext* opticalPeer = nullptr) {
-        device = gpu; width = w; height = h; sh = pbr; combined = pbr || radiancePbr;
-        nrd::DenoiserDesc denoiser{denoiserId, sh ? nrd::Denoiser::RELAX_DIFFUSE_SPECULAR_SH : combined ? nrd::Denoiser::RELAX_DIFFUSE_SPECULAR : nrd::Denoiser::RELAX_DIFFUSE};
+        device = gpu; width = w; height = h;
+        reblur = kind == nrd::Denoiser::REBLUR_DIFFUSE_SPECULAR_SH;
+        sh = reblur || kind == nrd::Denoiser::RELAX_DIFFUSE_SPECULAR_SH;
+        combined = sh || kind == nrd::Denoiser::RELAX_DIFFUSE_SPECULAR;
+        nrd::DenoiserDesc denoiser{denoiserId, kind};
         nrd::InstanceCreationDesc creation{}; creation.denoisers = &denoiser; creation.denoisersNum = 1;
-        Check(api.create(creation, instance), "Create NRD RELAX_DIFFUSE");
+        Check(api.create(creation, instance), "Create NRD instance");
         SetSettings(0);
         const auto& desc = *api.description(*instance);
         Pool(permanent, desc.permanentPool, desc.permanentPoolSize);
@@ -367,15 +391,21 @@ API int NrdExecute(NrdContext* context, ID3D12GraphicsCommandList* commands, con
     catch (const std::exception& e) { strncpy_s(diagnostic, e.what(), _TRUNCATE); return -2; }
     catch (...) { strcpy_s(diagnostic, "Unknown NRD dispatch error"); return -3; }
 }
-API int NrdCreatePbr(ID3D12Device* device, uint32_t width, uint32_t height, NrdContext** output) noexcept {
+static int CreatePbr(ID3D12Device* device, uint32_t width, uint32_t height, NrdContext** output, nrd::Denoiser kind) noexcept {
     if (!output) return -1;
     *output = nullptr;
     if (!device || !width || !height || width > 65535 || height > 65535) return -1;
     try {
-        auto context = std::make_unique<NrdContext>(); context->Initialize(device, width, height, true);
+        auto context = std::make_unique<NrdContext>(); context->Initialize(device, width, height, kind);
         *output = context.release(); return 0;
     } catch (const std::exception& e) { strncpy_s(diagnostic, e.what(), _TRUNCATE); return -2; }
     catch (...) { strcpy_s(diagnostic, "Unknown PBR NRD initialization error"); return -3; }
+}
+API int NrdCreatePbr(ID3D12Device* device, uint32_t width, uint32_t height, NrdContext** output) noexcept {
+    return CreatePbr(device, width, height, output, nrd::Denoiser::RELAX_DIFFUSE_SPECULAR_SH);
+}
+API int NrdCreateReblur(ID3D12Device* device, uint32_t width, uint32_t height, NrdContext** output) noexcept {
+    return CreatePbr(device, width, height, output, nrd::Denoiser::REBLUR_DIFFUSE_SPECULAR_SH);
 }
 API int NrdCreateOpticalPair(ID3D12Device* device, uint32_t width, uint32_t height,
     NrdContext** reflection, NrdContext** transmission) noexcept {
@@ -386,7 +416,7 @@ API int NrdCreateOpticalPair(ID3D12Device* device, uint32_t width, uint32_t heig
         auto first = std::make_unique<NrdContext>();
         first->Initialize(device, width, height);
         auto second = std::make_unique<NrdContext>();
-        second->Initialize(device, width, height, false, false, first.get());
+        second->Initialize(device, width, height, nrd::Denoiser::RELAX_DIFFUSE, first.get());
         *reflection = first.release();
         *transmission = second.release();
         return 0;
@@ -399,7 +429,7 @@ API int NrdCreateRadiance(ID3D12Device* device, uint32_t width, uint32_t height,
     *output = nullptr;
     if (!device || !width || !height || width > 65535 || height > 65535) return -1;
     try {
-        auto context = std::make_unique<NrdContext>(); context->Initialize(device, width, height, false, true);
+        auto context = std::make_unique<NrdContext>(); context->Initialize(device, width, height, nrd::Denoiser::RELAX_DIFFUSE_SPECULAR);
         *output = context.release(); return 0;
     } catch (const std::exception& e) { strncpy_s(diagnostic, e.what(), _TRUNCATE); return -2; }
     catch (...) { strcpy_s(diagnostic, "Unknown radiance NRD initialization error"); return -3; }

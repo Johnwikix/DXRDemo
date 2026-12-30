@@ -50,6 +50,7 @@ internal sealed unsafe class PathTracingResolve : IDisposable
     private ID3D12Resource _constants = null!;
     private nint _constantPointer;
     private nint _nrdContext;
+    private bool _reblurActive;
     private StablePlaneDenoiser? _stablePlanes;
     private int _descriptorStride;
     private ID3D12Resource _color = null!, _depth = null!, _motion = null!, _reactive = null!;
@@ -70,7 +71,7 @@ internal sealed unsafe class PathTracingResolve : IDisposable
     private GpuTexture<Float4>? _boundRaw;
     private PbrSignals? _boundPbr;
     private GpuTexture<Float4>? _boundDirectLight;
-    private (ReconstructionMode Mode, int Scale, int Width, int Height, bool Nrd, bool Pbr, bool Optix) _configuration;
+    private (ReconstructionMode Mode, int Scale, int Width, int Height, bool Nrd, bool Pbr, bool Optix, bool Reblur) _configuration;
     private bool _linearReady;
     private bool _glassComposed;
     private bool _configured, _disposed, _recording, _pipelinesReady, _reset = true;
@@ -181,9 +182,32 @@ internal sealed unsafe class PathTracingResolve : IDisposable
             _stablePlanes ??= new StablePlaneDenoiser(_gpu, InputWidth, InputHeight);
     }
 
-    internal void Configure(ReconstructionMode mode, int scale, int outputWidth, int outputHeight, bool nrd = false, bool pbr = false, bool optix = false)
+    private int CreateNrdContext(int width, int height, bool pbr, bool reblur)
     {
-        var configuration = (mode, scale, outputWidth, outputHeight, nrd, pbr, optix);
+        nint device = _gpu.Device.NativePointer;
+        if (!pbr)
+            return NativeNrd.Create(device, (uint)width, (uint)height, out _nrdContext);
+        if (reblur)
+        {
+            try
+            {
+                if (NativeNrd.CreateReblur(device, (uint)width, (uint)height, out _nrdContext) == 0)
+                {
+                    _reblurActive = true;
+                    return 0;
+                }
+            }
+            catch (EntryPointNotFoundException) { /* 旧桥仍提供 RELAX。 */ }
+        }
+        return NativeNrd.CreatePbr(device, (uint)width, (uint)height, out _nrdContext);
+    }
+
+    internal void Configure(ReconstructionMode mode, int scale, int outputWidth, int outputHeight,
+        bool nrd = false, bool pbr = false, bool optix = false, bool reblur = false)
+    {
+        if (reblur && (!nrd || !pbr || optix))
+            throw new ArgumentException("REBLUR 仅支持 PBR 主表面的 NRD 管线。", nameof(reblur));
+        var configuration = (mode, scale, outputWidth, outputHeight, nrd, pbr, optix, reblur);
         _reconstruction.Configure(mode, scale, outputWidth, outputHeight, allowRr: pbr);
         if (_configured && _configuration == configuration && _commonVersion == _reconstruction.ConfigurationVersion)
             return;
@@ -211,8 +235,7 @@ internal sealed unsafe class PathTracingResolve : IDisposable
             }
             if (useNrd)
             {
-                int result = pbr ? NativeNrd.CreatePbr(_gpu.Device.NativePointer, (uint)width, (uint)height, out _nrdContext)
-                    : NativeNrd.Create(_gpu.Device.NativePointer, (uint)width, (uint)height, out _nrdContext);
+                int result = CreateNrdContext(width, height, pbr, reblur);
                 if (result != 0)
                 {
                     _nrdMessage = Marshal.PtrToStringUTF8(NativeNrd.Diagnostic()) ?? $"NRD 初始化失败 ({result})";
@@ -272,7 +295,7 @@ internal sealed unsafe class PathTracingResolve : IDisposable
             if (configuration.mode == ReconstructionMode.DlssRayReconstruction)
             {
                 Configure((_capabilities & (1u << (int)ReconstructionMode.Dlss)) != 0 ? ReconstructionMode.Dlss : ReconstructionMode.Off,
-                    scale, outputWidth, outputHeight, nrd, pbr, optix);
+                    scale, outputWidth, outputHeight, nrd, pbr, optix, reblur);
                 _configuration = configuration;
                 Publish(Active, InputWidth, InputHeight, e.Message + "；光线重建已回退到常规管线。");
                 return;
@@ -288,11 +311,12 @@ internal sealed unsafe class PathTracingResolve : IDisposable
 
     private void Publish(ReconstructionMode active, int width, int height, string message)
         => Volatile.Write(ref _status, new(_capabilities, _configuration.Mode, active, width, height,
-            _configuration.Width, _configuration.Height, message + (active == ReconstructionMode.DlssRayReconstruction ? " · DLSSD（已旁路常规降噪）" : _nrdContext != 0 ? " · NVIDIA NRD RELAX" :
+            _configuration.Width, _configuration.Height, message + (active == ReconstructionMode.DlssRayReconstruction ? " · DLSSD（已旁路常规降噪）" : _reblurActive ? " · NVIDIA NRD REBLUR" :
+                _nrdContext != 0 ? (_configuration.Reblur ? " · REBLUR 不可用，已回退到 NRD RELAX" : " · NVIDIA NRD RELAX") :
                 _configuration.Nrd ? $" · NRD 不可用，使用时间累积：{_nrdMessage}" : "") +
                 (active == ReconstructionMode.DlssRayReconstruction || !_configuration.Optix ? "" : _optixContext != 0 ?
                 active == ReconstructionMode.Off ? " · NVIDIA OptiX AI（渐进累积）" : " · NVIDIA OptiX AI（光照累积 + SR）" :
-                $" · OptiX 不可用，使用时间累积：{_optixMessage}"), _nrdAvailable, _nrdContext != 0, _optixAvailable, _optixContext != 0));
+                $" · OptiX 不可用，使用时间累积：{_optixMessage}"), _nrdAvailable, _nrdContext != 0, _optixAvailable, _optixContext != 0, _reblurActive));
 
     private ID3D12Resource Texture(int width, int height, Format format,
         ResourceStates state = ResourceStates.NonPixelShaderResource)
@@ -393,6 +417,7 @@ internal sealed unsafe class PathTracingResolve : IDisposable
         Array.Clear(_pbrInputs);
         if (pbr != null)
         {
+            if (_nrdNormals != null) Srv(1, 12, _nrdNormals);
             _pbrInputs[0] = pbr.Diffuse.Resource;
             _pbrInputs[1] = pbr.Specular.Resource;
             _pbrInputs[2] = pbr.Albedo.Resource;
@@ -485,7 +510,7 @@ internal sealed unsafe class PathTracingResolve : IDisposable
             Control = new(_reset ? 1 : 0, (int)denoiser, useOptix && Active == ReconstructionMode.Off && resetOptix ? 1 : 0, cameraChanged ? 1 : 0),
             Output = new(hdr.IsHdrEnabled ? 1 : 0, hdr.SdrWhiteLevelInNits, hdr.MaxLuminanceInNits, exposure),
             Projection = new(MathF.Tan(camera.VerticalFov * .5f), camera.Near, camera.Far, pbr != null ? 1 : 0),
-            PreviousProjection = new(MathF.Tan(_previousCamera.VerticalFov * .5f), _previousCamera.Near, _previousCamera.Far, 0),
+            PreviousProjection = new(MathF.Tan(_previousCamera.VerticalFov * .5f), _previousCamera.Near, _previousCamera.Far, _reblurActive ? 1 : 0),
             Lighting = new(directLight != null ? 1 : 0, 0, Active != ReconstructionMode.Off ? 1 : 0, useOptix && Active != ReconstructionMode.Off ? 1 : 0),
             GlassControl = new(resetGlass ? 1 : 0, 0, 0, 0)
         };
@@ -634,7 +659,17 @@ internal sealed unsafe class PathTracingResolve : IDisposable
                     SpecularShOutput = pbr != null ? _nrdSpecShOutput.NativePointer : 0
                 };
                 if (NativeNrd.Execute(_nrdContext, _gpu.CommandList.NativePointer, &nrdFrame) != 0)
-                    throw new InvalidOperationException(Marshal.PtrToStringUTF8(NativeNrd.Diagnostic()) ?? "NRD 执行失败");
+                {
+                    string error = Marshal.PtrToStringUTF8(NativeNrd.Diagnostic()) ?? "NRD 执行失败";
+                    if (!_reblurActive) throw new InvalidOperationException(error);
+                    // 放弃含 REBLUR 打包数据的命令，下一帧按 RELAX 契约重录。保留 SR 和原请求，避免逐帧重试。
+                    Discard();
+                    var failed = _configuration;
+                    Configure(Active, failed.Scale, target.Width, target.Height, nrd: true, pbr: true);
+                    _configuration = failed;
+                    Publish(Active, InputWidth, InputHeight, error);
+                    return false;
+                }
                 Srv(2, 0, _raw!);
                 Srv(2, 1, _normals!);
                 Srv(2, 2, _surfaces!);
@@ -759,7 +794,7 @@ internal sealed unsafe class PathTracingResolve : IDisposable
             if (failed.Mode == ReconstructionMode.DlssRayReconstruction)
             {
                 Configure((_capabilities & (1u << (int)ReconstructionMode.Dlss)) != 0 ? ReconstructionMode.Dlss : ReconstructionMode.Off,
-                    failed.Scale, target.Width, target.Height, failed.Nrd, failed.Pbr, failed.Optix);
+                    failed.Scale, target.Width, target.Height, failed.Nrd, failed.Pbr, failed.Optix, failed.Reblur);
                 _configuration = failed;
                 Publish(Active, InputWidth, InputHeight, e.Message + "；光线重建已回退到常规管线。");
                 return false;
@@ -829,6 +864,7 @@ internal sealed unsafe class PathTracingResolve : IDisposable
         {
             nint context = _nrdContext;
             _nrdContext = 0;
+            _reblurActive = false;
             cleanup.Run(() => NativeNrd.Destroy(context));
         }
         if (_optixContext != 0)

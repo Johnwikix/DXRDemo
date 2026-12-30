@@ -15,7 +15,7 @@ cbuffer FrameConstants : register(b0)
     float4 Control;          // global reset, denoiser mode, progressive-only reset, unjittered camera changed
     float4 OutputParameters;// HDR, SDR white nits, peak nits, unused
     float4 Projection;      // tan(vertical FOV / 2), near, far, PBR scene
-    float4 PreviousProjection; // previous tan(vertical FOV / 2), near, far, unused
+    float4 PreviousProjection; // previous tan(vertical FOV / 2), near, far, use REBLUR for primary SH
     float4 Lighting;        // separate mesh direct light, transparent pass, temporal SR, OptiX residual
     float4 GlassControl;    // reset glass on any unjittered camera or explicit history change
 };
@@ -300,10 +300,23 @@ void PrepareNrd(uint3 tid : SV_DispatchThreadID)
     {
         float4 d = PbrDiffuse[p], s = PbrSpecular[p];
         float4 shD, shS;
-        Color[p] = RELAX_FrontEnd_PackSh(sky ? 0 : d.rgb, sky ? 0 : d.a,
-            PbrDiffuseSh[p].xyz / max(_NRD_Luminance(d.rgb), 1e-8), shD, true);
-        PackedSpecular[p] = RELAX_FrontEnd_PackSh(sky ? 0 : s.rgb, sky ? 0 : s.a,
-            PbrSpecularSh[p].xyz / max(_NRD_Luminance(s.rgb), 1e-8), shS, true);
+        float3 directionD = PbrDiffuseSh[p].xyz / max(_NRD_Luminance(d.rgb), 1e-8);
+        float3 directionS = PbrSpecularSh[p].xyz / max(_NRD_Luminance(s.rgb), 1e-8);
+        if (PreviousProjection.w != 0)
+        {
+            // 与 nrd::ReblurHitDistanceParameters 一致。跳过的 lobe 必须保留零距离，交给 SDK 重建。
+            float3 parameters = float3(3, .1, 20);
+            float roughness = NRD_FrontEnd_UnpackNormalAndRoughness(FloatNormalRoughness[p]).w;
+            float hitD = sky || d.a <= 0 ? 0 : REBLUR_FrontEnd_GetNormHitDist(d.a, viewZ, parameters, 1);
+            float hitS = sky || s.a <= 0 ? 0 : REBLUR_FrontEnd_GetNormHitDist(s.a, viewZ, parameters, roughness);
+            Color[p] = REBLUR_FrontEnd_PackSh(sky ? 0 : d.rgb, hitD, directionD, shD, true);
+            PackedSpecular[p] = REBLUR_FrontEnd_PackSh(sky ? 0 : s.rgb, hitS, directionS, shS, true);
+        }
+        else
+        {
+            Color[p] = RELAX_FrontEnd_PackSh(sky ? 0 : d.rgb, sky ? 0 : d.a, directionD, shD, true);
+            PackedSpecular[p] = RELAX_FrontEnd_PackSh(sky ? 0 : s.rgb, sky ? 0 : s.a, directionS, shS, true);
+        }
         PackedDiffuseSh[p] = sky ? 0 : shD;
         PackedSpecularSh[p] = sky ? 0 : shS;
     }
@@ -323,8 +336,17 @@ void ComposeNrd(uint3 tid : SV_DispatchThreadID)
     // NRD leaves pixels beyond denoisingRange unwritten, including sky.
     float3 color;
     if (Projection.w != 0) {
-        NRD_SG diffuse = RELAX_BackEnd_UnpackSh(Reconstructed[p], DiffuseShReconstructed[p].xyz);
-        NRD_SG specular = RELAX_BackEnd_UnpackSh(SpecularReconstructed[p], SpecularShReconstructed[p].xyz);
+        NRD_SG diffuse, specular;
+        if (PreviousProjection.w != 0)
+        {
+            diffuse = REBLUR_BackEnd_UnpackSh(Reconstructed[p], DiffuseShReconstructed[p].xyz);
+            specular = REBLUR_BackEnd_UnpackSh(SpecularReconstructed[p], SpecularShReconstructed[p].xyz);
+        }
+        else
+        {
+            diffuse = RELAX_BackEnd_UnpackSh(Reconstructed[p], DiffuseShReconstructed[p].xyz);
+            specular = RELAX_BackEnd_UnpackSh(SpecularReconstructed[p], SpecularShReconstructed[p].xyz);
+        }
         float4 guide = NRD_FrontEnd_UnpackNormalAndRoughness(FloatNormalRoughness[p]);
         float3 N = guide.xyz, V = normalize(CameraOrigin.xyz - surface.xyz);
         float3 d = NRD_SG_ResolveDiffuse(diffuse, N, V, guide.w);

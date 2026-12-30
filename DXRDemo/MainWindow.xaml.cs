@@ -299,8 +299,9 @@ public sealed partial class MainWindow : WindowEx
         ((ComboBoxItem)_settings.ReconstructionSelector.Items[3]).IsEnabled = status.Supports(ReconstructionMode.Dlss);
         ((ComboBoxItem)_settings.ReconstructionSelector.Items[4]).IsEnabled = _activePass is RayTracePass && status.Supports(ReconstructionMode.DlssRayReconstruction);
         DenoiserSelector.IsEnabled = _activePass is RayTracePass && status.Active != ReconstructionMode.DlssRayReconstruction;
-        ((ComboBoxItem)_settings.DenoiserSelector.Items[2]).IsEnabled = status.NrdAvailable;
-        ((ComboBoxItem)_settings.DenoiserSelector.Items[3]).IsEnabled = status.OptixAvailable && _activePass is RayTracePass trace && trace.SupportsOptix;
+        ((ComboBoxItem)DenoiserSelector.Items[(int)RayTraceDenoiserMode.NrdRelax]).IsEnabled = status.NrdAvailable;
+        ((ComboBoxItem)DenoiserSelector.Items[(int)RayTraceDenoiserMode.NrdReblur]).IsEnabled = status.NrdAvailable;
+        ((ComboBoxItem)DenoiserSelector.Items[(int)RayTraceDenoiserMode.Optix]).IsEnabled = status.OptixAvailable && _activePass is RayTracePass trace && trace.SupportsOptix;
         _settings.RenderScaleSlider.IsEnabled = pass.ReconstructionMode != ReconstructionMode.Off;
         _settings.ReconstructionStatusText.Text = status.Message;
     }
