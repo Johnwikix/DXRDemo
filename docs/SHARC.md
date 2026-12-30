@@ -26,3 +26,5 @@ $env:DXR_SHARC_INCLUDE_DIR = $null
 ## 2026-12-30 验证
 
 Intel Arc 140T GPU，x64 Release，NVIDIA SHaRC 1.8.3，`--sharc-active` 实际使用 SM 6.9 和内联遍历。192×108、1 SPP、4 次反弹，双平面静止 16 帧，`RGB sum=18523.144140437245`，`queries=229586, hits=8671, resets=1, updates=16`。环境变化、替换为无光场景、二跳旁路及参考模式均通过，D3D12 Error/Corruption 为 0。命中次数仅用于证明调用链，不能推断其他场景的命中率或收益。
+
+两次独立运行 `--sharc-fallback`，一次清除 `DXR_SHARC_INCLUDE_DIR`，一次将其指向缺少 SDK 头的本地绝对目录。两次均实际进入普通 SM 6.9 内联路径，无缓存分配或更新。相同双平面场景渲染 2 帧均得到 `RGB sum=18488.323380678892`，D3D12 Error/Corruption 为 0。REBLUR 联合测试与高采样参考的误差见 [Bistro 对照](NRD.md#静态-bistro-的-reblur-与可选-sharc)。
