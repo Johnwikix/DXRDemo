@@ -50,7 +50,7 @@ internal sealed unsafe class DxrSceneBackend : IDisposable, ISceneUploader
     private const int OpticalStride = 24;
     private ID3D12Resource? _opticalQueue;
     private bool _opticalAllocationFailed;
-    internal bool CompactOpticalPixels { get; init; } = true;
+    internal bool CompactOpticalPixels { get; set; } = true;
     internal bool OpticalQueueActive { get; private set; }
     private readonly ID3D12Resource?[] _reservoirs = new ID3D12Resource?[2];
     private ID3D12Resource _photons = null!, _photonGrid = null!, _lightingTable = null!;
