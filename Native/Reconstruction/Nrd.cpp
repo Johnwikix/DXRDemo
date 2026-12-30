@@ -162,7 +162,7 @@ struct NrdContext {
     uint8_t* mapped = nullptr;
     uint32_t width = 0, height = 0, stride = 0, descriptorsPerSet = 0, constantStride = 0, maxSets = 0;
     uint32_t dispatchCount = 0, configuredMaxFrames = 0;
-    bool sh = false, combined = false, reblur = false, settingsInitialized = false;
+    bool sh = false, reblur = false, settingsInitialized = false;
     ~NrdContext() {
         if (mapped) constants->Unmap(0, nullptr);
         if (instance) api.destroy(*instance);
@@ -216,7 +216,7 @@ struct NrdContext {
             settings.diffuseMaxFastAccumulatedFrameNum = std::min(settings.diffuseMaxFastAccumulatedFrameNum, maxFrames - 1);
             settings.specularMaxFastAccumulatedFrameNum = std::min(settings.specularMaxFastAccumulatedFrameNum, maxFrames - 1);
         }
-        if (combined) settings.hitDistanceReconstructionMode = nrd::HitDistanceReconstructionMode::AREA_3X3;
+        if (sh) settings.hitDistanceReconstructionMode = nrd::HitDistanceReconstructionMode::AREA_3X3;
         Check(api.settings(*instance, denoiserId, &settings), "Configure NRD RELAX");
     }
     void Initialize(ID3D12Device* gpu, uint32_t w, uint32_t h, nrd::Denoiser kind = nrd::Denoiser::RELAX_DIFFUSE,
@@ -224,7 +224,6 @@ struct NrdContext {
         device = gpu; width = w; height = h;
         reblur = kind == nrd::Denoiser::REBLUR_DIFFUSE_SPECULAR_SH;
         sh = reblur || kind == nrd::Denoiser::RELAX_DIFFUSE_SPECULAR_SH;
-        combined = sh || kind == nrd::Denoiser::RELAX_DIFFUSE_SPECULAR;
         nrd::DenoiserDesc denoiser{denoiserId, kind};
         nrd::InstanceCreationDesc creation{}; creation.denoisers = &denoiser; creation.denoisersNum = 1;
         Check(api.create(creation, instance), "Create NRD instance");
@@ -332,9 +331,9 @@ struct NrdContext {
         external[unsigned(nrd::ResourceType::IN_VIEWZ)].resource = frame.viewZ;
         external[unsigned(nrd::ResourceType::IN_MV)].resource = frame.motion;
         external[unsigned(sh ? nrd::ResourceType::OUT_DIFF_SH0 : nrd::ResourceType::OUT_DIFF_RADIANCE_HITDIST)].resource = frame.output;
-        external[unsigned(sh ? nrd::ResourceType::IN_SPEC_SH0 : nrd::ResourceType::IN_SPEC_RADIANCE_HITDIST)].resource = frame.specular;
-        external[unsigned(sh ? nrd::ResourceType::OUT_SPEC_SH0 : nrd::ResourceType::OUT_SPEC_RADIANCE_HITDIST)].resource = frame.specularOutput;
         if (sh) {
+            external[unsigned(nrd::ResourceType::IN_SPEC_SH0)].resource = frame.specular;
+            external[unsigned(nrd::ResourceType::OUT_SPEC_SH0)].resource = frame.specularOutput;
             external[unsigned(nrd::ResourceType::IN_DIFF_SH1)].resource = frame.diffuseSh;
             external[unsigned(nrd::ResourceType::IN_SPEC_SH1)].resource = frame.specularSh;
             external[unsigned(nrd::ResourceType::OUT_DIFF_SH1)].resource = frame.diffuseShOutput;
@@ -422,17 +421,6 @@ API int NrdCreateOpticalPair(ID3D12Device* device, uint32_t width, uint32_t heig
         return 0;
     } catch (const std::exception& e) { strncpy_s(diagnostic, e.what(), _TRUNCATE); return -2; }
     catch (...) { strcpy_s(diagnostic, "Unknown optical NRD initialization error"); return -3; }
-}
-// Raster radiance mode has an independent history and reuses the official dispatch executor.
-API int NrdCreateRadiance(ID3D12Device* device, uint32_t width, uint32_t height, NrdContext** output) noexcept {
-    if (!output) return -1;
-    *output = nullptr;
-    if (!device || !width || !height || width > 65535 || height > 65535) return -1;
-    try {
-        auto context = std::make_unique<NrdContext>(); context->Initialize(device, width, height, nrd::Denoiser::RELAX_DIFFUSE_SPECULAR);
-        *output = context.release(); return 0;
-    } catch (const std::exception& e) { strncpy_s(diagnostic, e.what(), _TRUNCATE); return -2; }
-    catch (...) { strcpy_s(diagnostic, "Unknown radiance NRD initialization error"); return -3; }
 }
 API uint32_t NrdDispatchCount(const NrdContext* context) noexcept { return context ? context->dispatchCount : 0; }
 API uint32_t NrdMaxAccumulatedFrames(const NrdContext* context) noexcept { return context && context->settingsInitialized ? context->configuredMaxFrames : 0; }

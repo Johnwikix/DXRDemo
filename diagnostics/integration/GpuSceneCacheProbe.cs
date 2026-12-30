@@ -21,20 +21,20 @@ internal static class GpuSceneCacheProbe
         Expect<InvalidOperationException>(() => cache.Acquire(asset));
         cache.Initialize(device.Device);
         Require(Marshal.SizeOf<GpuSceneInstance>() == 160, "InstanceData ABI changed");
-        using var raster = cache.Acquire(asset);
+        using var baseLease = cache.Acquire(asset);
         using var second = cache.Acquire(asset);
-        Require(ReferenceEquals(raster.Scene, second.Scene) && raster.RayTracing == null && cache.AccelerationBuildCount == 0,
+        Require(ReferenceEquals(baseLease.Scene, second.Scene) && baseLease.RayTracing == null && cache.AccelerationBuildCount == 0,
             "Base consumers duplicated scene resources or eagerly built AS");
         using var canceled = new CancellationTokenSource(); canceled.Cancel();
         Expect<OperationCanceledException>(() => cache.Acquire(asset, true, canceled.Token));
-        Require(raster.RayTracing == null && cache.AccelerationBuildCount == 0, "Canceled acquisition changed AS state");
+        Require(baseLease.RayTracing == null && cache.AccelerationBuildCount == 0, "Canceled acquisition changed AS state");
         using var firstBackend = new DxrSceneBackend(cache) { ReferenceMode = true };
         using var secondBackend = new DxrSceneBackend(cache) { ReferenceMode = true };
         firstBackend.Initialize(device); secondBackend.Initialize(device);
         firstBackend.SetScene(asset); secondBackend.SetScene(asset);
         Require(cache.UploadCount == 1 && cache.AccelerationBuildCount == 1 && cache.ResidentSceneCount == 1,
             "Shared scene uploaded or built AS more than once");
-        Require(ReferenceEquals(firstBackend.SharedScene, raster.Scene) && ReferenceEquals(secondBackend.SharedScene, raster.Scene) &&
+        Require(ReferenceEquals(firstBackend.SharedScene, baseLease.Scene) && ReferenceEquals(secondBackend.SharedScene, baseLease.Scene) &&
             ReferenceEquals(firstBackend.SharedRayTracing, secondBackend.SharedRayTracing), "Backends did not share base/AS ownership");
         Require(firstBackend.OutputHeap.NativePointer != secondBackend.OutputHeap.NativePointer, "Mutable output descriptors were shared");
 
@@ -52,13 +52,13 @@ internal static class GpuSceneCacheProbe
         Expect<InvalidDataException>(() => firstBackend.SetScene(invalid));
         SceneAsset brokenTexture = asset with { Textures = [new("broken", 2, 2, [new byte[1]], true)] };
         Expect<InvalidDataException>(() => firstBackend.SetScene(brokenTexture));
-        Require(ReferenceEquals(firstBackend.SharedScene, raster.Scene) && cache.ResidentSceneCount == 1,
+        Require(ReferenceEquals(firstBackend.SharedScene, baseLease.Scene) && cache.ResidentSceneCount == 1,
             "Rejected candidate replaced or leaked active resources");
         // 资源已上传但尚未提交的候选也必须在放弃后归还，不按名称错误命中。
         SceneAsset replacement = asset with { Name = asset.Name };
         using (IPreparedScene candidate = ((ISceneUploader)firstBackend).PrepareScene(replacement, default))
         {
-            Require(cache.ResidentSceneCount == 2 && ReferenceEquals(firstBackend.SharedScene, raster.Scene),
+            Require(cache.ResidentSceneCount == 2 && ReferenceEquals(firstBackend.SharedScene, baseLease.Scene),
                 "Prepared candidate published early or used value equality as cache identity");
         }
         Require(cache.ResidentSceneCount == 1, "Uncommitted candidate was retained");
@@ -78,7 +78,7 @@ internal static class GpuSceneCacheProbe
         Expect<ObjectDisposedException>(() => cache.Acquire(asset));
         Require(expected.Cast<Vector4>().SequenceEqual(targets.Trace(secondBackend, 41).Cast<Vector4>()),
             "Closing cache invalidated outstanding leases");
-        secondBackend.Dispose(); second.Dispose(); raster.Dispose(); raster.Dispose();
+        secondBackend.Dispose(); second.Dispose(); baseLease.Dispose(); baseLease.Dispose();
         Require(cache.ResidentSceneCount == 0, "Last lease did not release resources");
         // 销毁之后重新初始化独立缓存；候选失败不能污染后续上传。
         using (var fresh = new GpuSceneCache())
