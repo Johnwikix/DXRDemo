@@ -12,6 +12,11 @@ public sealed class DxrShaderCompiler : IDisposable
 {
     public byte[] DxilBytes { get; private set; } = null!;
 
+    private readonly DxrLibraryCache _cache;
+    public DxrShaderCompiler() : this(DxrLibraryCache.Shared) { }
+    internal DxrShaderCompiler(DxrLibraryCache cache) => _cache = cache;
+    internal LibraryCacheResult CacheResult { get; private set; }
+
     private static string? _dxcPath;
     private static readonly object _lock = new();
 
@@ -150,8 +155,37 @@ public sealed class DxrShaderCompiler : IDisposable
         string dxcPath = FindDxcPath();
 
         string dir = Path.GetDirectoryName(entryHlsl) ?? string.Empty;
-        string outFile = Path.Combine(Path.GetTempPath(), "dxr_" + Guid.NewGuid().ToString("N") + ".dxil");
+        var arguments = new List<string>();
+        arguments.Add("-T"); arguments.Add(profile);
+        arguments.Add("-I"); arguments.Add(dir);
+        arguments.Add("-D"); arguments.Add($"DXR_SHADER_MODEL_69={(useShaderModel69 ? 1 : 0)}");
+        arguments.Add("-D"); arguments.Add($"DXR_INLINE_TRAVERSAL={(inlineTraversal ? 1 : 0)}");
+        arguments.Add("-D"); arguments.Add($"DXR_REORDER_THREADS={(inlineTraversal && useShaderModel69 && reorderThreads ? 1 : 0)}");
+        if (sharcDirectory != null)
+        {
+            arguments.Add("-enable-16bit-types");
+            arguments.Add("-I"); arguments.Add(sharcDirectory);
+            arguments.Add("-D"); arguments.Add("DXR_SHARC=1");
+        }
+        if (entryPoint != null) { arguments.Add("-E"); arguments.Add(entryPoint); }
+        arguments.Add(entryHlsl);
+        CacheResult = LibraryCacheResult.Bypass;
+        // 小型计算和光栅阶段的预处理成本已接近编译成本。自定义 SHaRC 头生成的 DXIL 不写入缓存。
+        if (entryPoint != null || sharcDirectory != null || Environment.GetEnvironmentVariable("DXR_LIBRARY_CACHE") == "0")
+        {
+            DxilBytes = RunDxc(dxcPath, arguments, false);
+            return;
+        }
 
+        byte[] CompileLibrary() => RunDxc(dxcPath, arguments, false);
+        byte[]? Identify() => DxrLibraryCache.Key(dxcPath, arguments, () => RunDxc(dxcPath, arguments, true));
+        DxilBytes = _cache.Get(Identify, CompileLibrary, out var result);
+        CacheResult = result;
+    }
+
+    private static byte[] RunDxc(string dxcPath, List<string> arguments, bool preprocess)
+    {
+        string outFile = Path.Combine(Path.GetTempPath(), "dxr_" + Guid.NewGuid().ToString("N") + (preprocess ? ".hlsl" : ".dxil"));
         try
         {
             var psi = new ProcessStartInfo(dxcPath)
@@ -160,21 +194,10 @@ public sealed class DxrShaderCompiler : IDisposable
                 RedirectStandardError = true,
                 CreateNoWindow = true,
             };
-
-            psi.ArgumentList.Add("-T"); psi.ArgumentList.Add(profile);
-            psi.ArgumentList.Add("-Fo"); psi.ArgumentList.Add(outFile);
-            psi.ArgumentList.Add("-I"); psi.ArgumentList.Add(dir);
-            psi.ArgumentList.Add("-D"); psi.ArgumentList.Add($"DXR_SHADER_MODEL_69={(useShaderModel69 ? 1 : 0)}");
-            psi.ArgumentList.Add("-D"); psi.ArgumentList.Add($"DXR_INLINE_TRAVERSAL={(inlineTraversal ? 1 : 0)}");
-            psi.ArgumentList.Add("-D"); psi.ArgumentList.Add($"DXR_REORDER_THREADS={(inlineTraversal && useShaderModel69 && reorderThreads ? 1 : 0)}");
-            if (sharcDirectory != null)
-            {
-                psi.ArgumentList.Add("-enable-16bit-types");
-                psi.ArgumentList.Add("-I"); psi.ArgumentList.Add(sharcDirectory);
-                psi.ArgumentList.Add("-D"); psi.ArgumentList.Add("DXR_SHARC=1");
-            }
-            if (entryPoint != null) { psi.ArgumentList.Add("-E"); psi.ArgumentList.Add(entryPoint); }
-            psi.ArgumentList.Add(entryHlsl);
+            if (preprocess) psi.ArgumentList.Add("-P");
+            psi.ArgumentList.Add(preprocess ? "-Fi" : "-Fo");
+            psi.ArgumentList.Add(outFile);
+            foreach (string arg in arguments) psi.ArgumentList.Add(arg);
 
             using var proc = Process.Start(psi);
             if (proc == null)
@@ -187,7 +210,7 @@ public sealed class DxrShaderCompiler : IDisposable
                 throw new InvalidOperationException(
                     $"dxc.exe failed (exit {proc.ExitCode}):\n{stderr}");
 
-            DxilBytes = File.ReadAllBytes(outFile);
+            return File.ReadAllBytes(outFile);
         }
         finally
         {
