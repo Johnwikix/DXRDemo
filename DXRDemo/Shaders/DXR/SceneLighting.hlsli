@@ -115,13 +115,14 @@ Reservoir BuildReservoir(Surface s,float3 view,bool reuse,inout uint rng) {
     return result;
 }
 void Direct(Surface s,float3 view,inout uint rng,bool reuse,uint2 pixel,AreaProposal proposal,inout Reservoir feedback,float3 throughput,
-    out float3 diffuse,out float3 specular,out float3 unfiltered,out float3 momentD,out float3 momentS) {
+    out float3 diffuse,out float3 specular,out float3 unfiltered,out float3 momentD,out float3 momentS,bool moments) {
     // Few delta lights are cheaper and sharper with deterministic evaluation; emissive scenes use ReSTIR.
     if(PathSettings.y!=0 || Lighting.x==0 || (AnalyticLightCount()<=2 && Environment.y==0)) {
-        DirectClassic(s,view,rng,proposal,feedback,throughput,diffuse,specular,unfiltered,momentD,momentS); return;
+        DirectClassic(s,view,rng,proposal,feedback,throughput,diffuse,specular,unfiltered,momentD,momentS,moments); return;
     }
     diffuse=specular=unfiltered=momentD=momentS=0;
-    float3 factorD,factorS; NRD_MaterialFactors(s.n,view,DiffuseAlbedo(s),F0(s),s.roughness,factorD,factorS);
+    float3 factorD=1,factorS=1;
+    if(moments) NRD_MaterialFactors(s.n,view,DiffuseAlbedo(s),F0(s),s.roughness,factorD,factorS);
     Reservoir reservoir=BuildReservoir(s,view,reuse,rng);
     if(reuse) ReservoirsOut[pixel.y*(uint)Size.x+pixel.x]=reservoir;
     if(reservoir.weight>0) {
@@ -131,7 +132,7 @@ void Direct(Surface s,float3 view,inout uint rng,bool reuse,uint2 pixel,AreaProp
         float3 visibility=Visibility(Offset(s,l),l,maximum,rng,stochastic,reservoir.light.area==0);
         // Reservoir lighting is stochastic even for punctual lights and must enter the NRD/RR lobe signals.
         diffuse=d*visibility*reservoir.weight; specular=r*visibility*reservoir.weight;
-        momentD=l*_NRD_Luminance(diffuse/factorD); momentS=l*_NRD_Luminance(specular/factorS);
+        if(moments) { momentD=l*_NRD_Luminance(diffuse/factorD); momentS=l*_NRD_Luminance(specular/factorS); }
     }
     if(Environment.x>0) {
         float lightPdf; float3 l=SampleEnvironment(float4(Random(rng),Random(rng),Random(rng),Random(rng)),lightPdf),d,r;
@@ -141,7 +142,7 @@ void Direct(Surface s,float3 view,inout uint rng,bool reuse,uint2 pixel,AreaProp
             float3 energy=Sky(l)*saturate(dot(s.n,l))*Weight(lightPdf,pdf)/lightPdf*
                 Visibility(Offset(s,l),l,CameraRight.w,rng,stochastic);
             diffuse+=d*energy; specular+=r*energy;
-            momentD+=l*_NRD_Luminance(diffuse/factorD); momentS+=l*_NRD_Luminance(specular/factorS);
+            if(moments) { momentD+=l*_NRD_Luminance(diffuse/factorD); momentS+=l*_NRD_Luminance(specular/factorS); }
         }
     }
 }

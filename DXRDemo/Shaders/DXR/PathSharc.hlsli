@@ -85,7 +85,7 @@ void UpdateRadianceGrid() {
         Reservoir feedback=(Reservoir)0;
         // 末顶点不再散射，没有竞争的 BSDF 样本。
         s.bsdfSampling=bounce+1<end?1:0;
-        DirectClassic(s,-direction,rng,(AreaProposal)0,feedback,1,diffuse,specular,unfiltered,momentD,momentS);
+        DirectClassic(s,-direction,rng,(AreaProposal)0,feedback,1,diffuse,specular,unfiltered,momentD,momentS,false);
         // 缓存值替代命中点剩余光照，因此在更新时包含光子贡献，查询成功后不重复采集。
         float3 causticD,causticS;
         GatherCaustics(s,-direction,causticD,causticS,momentD,momentS);

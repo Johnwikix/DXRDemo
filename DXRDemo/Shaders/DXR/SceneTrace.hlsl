@@ -12,10 +12,11 @@ float Weight(float a,float b) {
 }
 #include "SceneVisibility.hlsli"
 void DirectClassic(Surface s,float3 v,inout uint rng,AreaProposal proposal,inout Reservoir feedback,float3 throughput,
-    out float3 diffuse,out float3 specular,out float3 unfiltered,out float3 momentD,out float3 momentS) {
+    out float3 diffuse,out float3 specular,out float3 unfiltered,out float3 momentD,out float3 momentS,bool moments) {
     diffuse=specular=unfiltered=momentD=momentS=0;
     if(s.roughness<.001 && !any(DiffuseAlbedo(s)>0)) return;
-    float3 factorD,factorS; NRD_MaterialFactors(s.n,v,DiffuseAlbedo(s),F0(s),s.roughness,factorD,factorS);
+    float3 factorD=1,factorS=1;
+    if(moments) NRD_MaterialFactors(s.n,v,DiffuseAlbedo(s),F0(s),s.roughness,factorD,factorS);
     // Delta lights retain deterministic direct lighting. Finite solar disks and
     // stochastic coverage use the denoised lobes, including their visibility noise.
     uint lightCount=(uint)Control.w+(any(SunRadiance.rgb>0)?1:0);
@@ -39,7 +40,7 @@ void DirectClassic(Surface s,float3 v,inout uint rng,AreaProposal proposal,inout
                 float3 energy=light.colorIntensity.rgb*light.colorIntensity.w*attenuation*nl*visibility;
                 if(solarDisk || stochastic || Materials[s.material].flags.x==2) {
                     diffuse+=d*energy; specular+=r*energy;
-                    momentD+=l*_NRD_Luminance(d*energy/factorD); momentS+=l*_NRD_Luminance(r*energy/factorS);
+                    if(moments) { momentD+=l*_NRD_Luminance(d*energy/factorD); momentS+=l*_NRD_Luminance(r*energy/factorS); }
                 }
                 else unfiltered+=(d+r)*energy;
             }
@@ -62,7 +63,7 @@ void DirectClassic(Surface s,float3 v,inout uint rng,AreaProposal proposal,inout
                     energy*=opacity;
                     diffuse+=d*energy; specular+=r*energy;
                     RecordLightFeedback(feedback,lo,throughput*(d+r)*energy,rng);
-                    momentD+=l*_NRD_Luminance(d*energy/factorD); momentS+=l*_NRD_Luminance(r*energy/factorS);
+                    if(moments) { momentD+=l*_NRD_Luminance(d*energy/factorD); momentS+=l*_NRD_Luminance(r*energy/factorS); }
                 }
             }
         }
@@ -76,7 +77,7 @@ void DirectClassic(Surface s,float3 v,inout uint rng,AreaProposal proposal,inout
             // Geometry visibility already accounts for occlusion; multiplying AO here would
             // disagree with the complementary BSDF-sampled environment contribution.
             float3 energy=Sky(l)*saturate(dot(s.n,l))*Weight(lightPdf,pdf)/lightPdf*visibility; diffuse+=d*energy; specular+=r*energy;
-            momentD+=l*_NRD_Luminance(d*energy/factorD); momentS+=l*_NRD_Luminance(r*energy/factorS);
+            if(moments) { momentD+=l*_NRD_Luminance(d*energy/factorD); momentS+=l*_NRD_Luminance(r*energy/factorS); }
         }
     }
 }
@@ -238,8 +239,10 @@ void RenderPixel(bool transparentPass) {
     const uint maxGlassStrata=4;
     uint glassBranches=2,glassStrata=1;
     float4 closestGlassSurface=primarySurface,closestGlassNormal=0;
+    Surface g=(Surface)0;
+    float primarySpread=CameraForward.w*2/Size.y;
     if(guide.instance!=0xffffffff) {
-        Surface g=Evaluate(guide.instance,guide.primitive,guide.bary,guide.t*CameraForward.w*2/Size.y,-primary);
+        g=Evaluate(guide.instance,guide.primitive,guide.bary,guide.t*primarySpread,-primary);
         feedback.position=g.p; feedback.normal=g.n; feedback.material=g.material; feedback.roughness=g.roughness;
         glass=g.transmission>0;
         // 接近镜面的粗糙玻璃仍分层采样，但主 SH 降噪保留其实际界面引导。
@@ -289,7 +292,7 @@ void RenderPixel(bool transparentPass) {
                 reactive=clamp(1-max(f,max(t,d))/max(f+t+d,1e-6),.08,.45);
             }
         }
-        NRD_MaterialFactors(g.n,-primary,primaryAlbedo,F0(g),roughness,factorD,factorS);
+        if(writeNrdGuides) NRD_MaterialFactors(g.n,-primary,primaryAlbedo,F0(g),roughness,factorD,factorS);
         if(writeNrdGuides || writeOpticalGuides) {
             // 用 split-sum BRDF 近似线性材质反射率。
             float4 c0=float4(-1,-.0275,-.572,.022),c1=float4(1,.0425,1.04,-.04);
@@ -312,6 +315,8 @@ void RenderPixel(bool transparentPass) {
     float hitD=0,hitS=NRD_FrontEnd_SpecHitDistAveraging_Begin(),countD=0;
     uint pathsPerSample=transparentPass || splitGlass?glassBranches+glassStrata-1:1u;
     uint pathCount=solidRr?1u:(uint)Control.x*pathsPerSample;
+    // 正中心引导与首跳射线完全相同才可复用取样。覆盖、参考和粗玻璃使用各自的射线。
+    bool reusePrimary=!coverage && PathSettings.x==0 && !sampleRoughGlass;
     for(uint sample=0;sample<pathCount;sample++) {
         uint sampleIndex=(uint)Control.z*pathCount+sample;
         uint glassBranch=sample%pathsPerSample;
@@ -322,7 +327,7 @@ void RenderPixel(bool transparentPass) {
             float2 sampleNdc=(float2(pixel)+.5+sampleOffset)/Size.xy*2-1;
             rayDirection=normalize(CameraForward.xyz+CameraRight.xyz*sampleNdc.x*(Size.x/Size.y)*CameraForward.w-CameraUp.xyz*sampleNdc.y*CameraForward.w);
         }
-        PathState path=BeginPath(CameraOrigin.xyz,rayDirection,CameraForward.w*2/Size.y);
+        PathState path=BeginPath(CameraOrigin.xyz,rayDirection,primarySpread);
         float secondaryDistance=0; int firstLobe=-1; float3 firstDirection=0;
         bool hitDistanceRecorded=false,deterministicPath=false,primaryGlassMatch=false,stratifiedTransmission=false;
         uint plane=0;
@@ -331,7 +336,7 @@ void RenderPixel(bool transparentPass) {
             // NEE, alpha traversal, BSDF and roulette have independent random streams.
             rng=Hash32Combine(PathSeed(pixel,bounce,2),sampleIndex);
             Payload hit;
-            if(step==0 && !coverage && PathSettings.x==0 && !sampleRoughGlass) hit=guide;
+            if(step==0 && reusePrimary) hit=guide;
             else hit=Trace(path.origin,path.direction,CameraRight.w,false,rng,false,bounce==0 && opaqueForNrd);
             if(bounce==0) reactive=max(reactive,(float)(hit.transparency&1));
             if(bounce>0 && !hitDistanceRecorded) secondaryDistance+=hit.instance==0xffffffff?65504:min(hit.t,65504);
@@ -349,7 +354,9 @@ void RenderPixel(bool transparentPass) {
             }
             path.coneWidth+=path.coneSpread*hit.t;
             path.distanceSinceScatter+=hit.t;
-            Surface s=Evaluate(hit.instance,hit.primitive,hit.bary,path.coneWidth,-path.direction);
+            Surface s;
+            [branch] if(step==0 && reusePrimary) s=g;
+            else s=Evaluate(hit.instance,hit.primitive,hit.bary,path.coneWidth,-path.direction);
             if(s.thickness>0) s.eta=InterfaceEta(path,s,hit.instance);
             Material m=Materials[s.material];
             bool sharpDetail=deterministicPath && (hit.transparency&1)==0;
@@ -398,8 +405,10 @@ void RenderPixel(bool transparentPass) {
             // At the depth limit there is no competing continuation sample for MIS.
             s.bsdfSampling=bounce+1<(uint)Control.y?1:0;
             AreaProposal proposal=LightProposal(s);
+            // 次级命中的方向由首跳决定，无需重复构造每盏灯的 SH 矩。
+            bool moments=writeNrdGuides && !transparentPass && !coverage && bounce==0;
             Direct(s,-path.direction,rng,!transparentPass && bounce==0 && sample==0 && !coverage && s.transmission==0,
-                pixel,proposal,feedback,path.throughput,directD,directS,unfiltered,directMomentD,directMomentS);
+                pixel,proposal,feedback,path.throughput,directD,directS,unfiltered,directMomentD,directMomentS,moments);
             float3 causticD=primaryCausticD,causticS=primaryCausticS,cmD=causticMomentD,cmS=causticMomentS;
             if(bounce>0 || coverage || PathSettings.x!=0) GatherCaustics(s,-path.direction,causticD,causticS,cmD,cmS);
             directD+=causticD; directS+=causticS;
