@@ -3,8 +3,8 @@
 ## Implemented behavior
 
 Settings offer Off, AMD FSR 3.1, Intel XeSS, NVIDIA DLSS SR and DLSS Ray Reconstruction, with a common
-1–100% input-resolution control (67% initially). Off remains the default and
-renders at native resolution. At 100%, a supported temporal algorithm operates
+1–100% input-resolution control (50% initially). A fresh session requests
+DLSS Ray Reconstruction. Off renders at native resolution. At 100%, a supported temporal algorithm operates
 at native resolution for antialiasing. Unsupported algorithms are disabled in
 the UI; programmatic requests and SDK failures report the fallback explicitly.
 The GPU HUD shows the actual algorithm and input/output dimensions.
@@ -13,6 +13,14 @@ The scale is `max(1, floor(outputDimension * percent / 100))` on each axis.
 Changes are applied by the render thread; the 1%-step slider is debounced for
 200 ms. Preset K is requested for DLSS, matching Spectrum's default. No frame
 generation is included. The optional vendor SDK bridge currently targets x64.
+
+## 按需探测与回退
+
+窗口采用 Spectrum `2c5be93` 的按需探测策略。原生分辨率启动不查询 FSR、XeSS 或 NGX。恢复保存的 SR 模式时只探测对应厂商。DLSS SR 和 RR 共用 NGX，首次一起探测，避免在有活动上下文时反复初始化和关闭 NGX。NRD 和 OptiX 仍独立判断。
+
+激活设置窗口时，UI 只发送请求。渲染线程在下一个有效场景帧补齐尚未查询的能力并发布不可变状态，支持项随后在设置中启用。即使窗口在首帧前打开，请求也会保留。补齐和反复打开设置不会改变渲染尺寸、重建上下文或清空历史。查询结果归当前设备上的重建服务持有，重新创建服务时重新判断。直接创建的离屏探针默认保持全量查询。
+
+新桥通过 `ReconstructionCapabilitiesMasked` 接收厂商位掩码，旧桥缺少这个入口时使用旧的全量查询。缺少原生桥时按原有机制回退，缺少 NRD 不影响可用的超分。2026-12-30 在 Intel Arc 140T（驱动 32.0.101.8991）x64 Release 上，`--sr-capabilities` 的启动、恢复 FSR、打开设置三个阶段已探测掩码依次为 `0x0`、`0x10`、`0x78`。替换成 `420643a` 的旧桥时为 `0x0`、`0x78`、`0x78`。两者最终可用掩码均为 `0x18`。无桥时 FSR 请求回到原生分辨率。此项只验证查询行为，没有测量启动时间。
 
 ## Frame contract
 
@@ -53,8 +61,8 @@ generation is included. The optional vendor SDK bridge currently targets x64.
    30-frame stationary / 8-frame moving histories;
    it is not an unlimited Monte Carlo reference accumulator. The default
    **NVIDIA NRD RELAX** mode and optional **NRD REBLUR** mode use the official
-   SDK. Both use primary SH signals with material demodulation, SG resolve and
-   re-jittering before SR. Glass is composited after opaque denoising, using
+   SDK. Before vendor SR, both use primary SH signals with material demodulation, SG resolve and
+   re-jittering. Native output may instead use [radiance signals](NRD.md#原生分辨率的非-sh-主表面降噪). Glass is composited after opaque denoising, using
    current-frame reprojection and traced cache misses; its closest-surface motion
    replaces background motion for SR. Traced fallback lighting has a separate
    glass history with an uncapped same-pixel running mean and 64-bit frame count.
