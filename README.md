@@ -199,7 +199,7 @@ DXRDemo/                                  解决方案根
 │   │   ├── PbrSignals.cs                 # NRD 信号契约
 │   │   └── SunLightSettings.cs
 │   ├── Shaders/
-│   │   ├── ShaderFactory / Catalog       # 选择 / 缓存 pass 实例
+│   │   ├── ShaderFactory / Catalog       # 创建并持有 DXR pass
 │   │   ├── DXR/                          # 当前 DXR / 重建 HLSL
 │   │   │   ├── SceneTrace.hlsl           # SceneAsset PBR 路径追踪
 │   │   │   ├── SceneLighting.hlsli       # CPU/HLSL 场景与光照契约
@@ -335,7 +335,7 @@ cd diagnostics/integration
 第三方 SDK / 模型 / 资源的许可证：
 
 - 打包场景与转换资产：见 [`Assets/Models/SOURCES.md`](DXRDemo/Assets/Models/SOURCES.md)
-- NVIDIA NRD：见 [`External/NRD/LICENSE.txt`](DXRDemo/External/NRD/LICENSE.txt)、`External/NRD/MathLib-LICENSE.txt`、`External/NRD/ShaderMake-LICENSE.txt`
-- AMD FSR / Intel XeSS / NVIDIA DLSS / DLSSD：见 [`External/Upscalers/NOTICE.txt`](DXRDemo/External/Upscalers/NOTICE.txt)
+- NVIDIA NRD：见 [`External/NRD/LICENSE.txt`](External/NRD/LICENSE.txt)、`External/NRD/MathLib-LICENSE.txt`、`External/NRD/ShaderMake-LICENSE.txt`
+- AMD FSR / Intel XeSS / NVIDIA DLSS / DLSSD：见 [`External/Upscalers/NOTICE.txt`](External/Upscalers/NOTICE.txt)
 - NVIDIA OptiX：见 [`External/OptiX/LICENSE.txt`](External/OptiX/LICENSE.txt)、[构建依赖](External/OptiX/README.md)
 - Vortice、WinUIEx、SharpGLTF、Microsoft.Direct3D.DXC 等：见各自仓库
