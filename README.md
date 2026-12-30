@@ -55,6 +55,8 @@ A real-time DirectX 12 raytracing demo built on WinUI 3. The full DXR pipeline i
 
 ### 降噪 / 超分
 
+原生分辨率启动时跳过厂商超分探测。若已保存超分选项，先检查对应 SDK，首次打开设置后再补齐其余选项。详见[能力探测与回退](docs/SUPER_RESOLUTION.md#按需探测与回退)。原生分辨率下可选[非 SH 主表面降噪](docs/NRD.md#原生分辨率的非-sh-主表面降噪)，默认继续使用 SH。
+
 - **降噪**可选择关闭、时间累积、NVIDIA NRD · RELAX、OptiX 或 [NVIDIA NRD · REBLUR](docs/NRD.md)。路径追踪的默认降噪仍为 RELAX。两种 NRD 主表面模式均使用官方漫反射与镜面反射 SH 管线，先进行材质去调制，再做 SG resolve 和超分前的 re-jittering。平滑玻璃反射与透射继续各用独立的 RELAX 历史，最后合成。
 - **时间累积收敛**：静止时按每像素 64 位历史计数进行无固定帧数上限、无邻域裁剪的运行均值，历史被拒绝的像素从 1 重新计数。运动时保留 32 帧上限和邻域裁剪以控制拖影，镜头停止后继续累积。NRD 仍使用自身静止 30 / 运动 8 帧的自适应历史，并非无限样本参考累积器。无上限只保证可以继续求均值；Bistro 的 1-SPP 重尾路径噪声仍可能需要远超数百帧才能收敛，不能据此承诺实时画质接近干净参考。
 - **超分辨率 / 光线重建**：原生分辨率、AMD FSR 3.1、Intel XeSS、NVIDIA DLSS SR、**NVIDIA DLSS Ray Reconstruction（DLSSD，已在 RTX 上完成运行验证）**；统一 **1–100% 渲染比例**滑块（默认 67%）；不支持的算法在 UI 中禁用；初始化失败显示具体回退原因

@@ -62,6 +62,8 @@ enables material-coherent SER, and `--legacy-trace` (`--no-ser` alias) selects t
 
 - `--offline --production --reblur` 强制执行官方主表面 REBLUR SH，平滑玻璃继续走独立 RELAX。可加 `--motion --bistro --width 384 --height 216 --spp 1 --bounces 8 --texture-size 256`，检查运镜、主面和透射运动矢量、8/30 帧历史以及 D3D12 错误。
 - `--temporal-scene --bistro --reblur --width 384 --height 216 --texture-size 256 --frames 32 --reference-frames 4 --reference-spp 16 --spp 1 --bounces 8 --reference-independent` 保存与独立 64 SPP 参考图的误差及后 16 帧的波动。用 `--nrd` 替换 `--reblur` 可在相同设置下测 RELAX。
+- `--sr-capabilities` 检查原生分辨率零探测、打开设置前恢复 FSR、补齐厂商、重复激活、切回原生分辨率和新实例。要求实际 FSR 可用。用独立探针输出副本替换为仅有全量查询的旧 `DXRDemo.Reconstruction.dll` 时加 `--legacy-bridge`，独立副本完全缺少该桥时加 `--missing-bridge`。
+- `--sr-capabilities --check-radiance` 额外验证原生 RELAX / REBLUR 信号选择、FSR 强制 SH 和历史重置，可结合 `--legacy-bridge` 检查非 SH 入口缺失时沿用 SH。设置 `$env:DXR_NRD_RADIANCE = '1'` 后，用 `--temporal-scene` 或 `--offline --motion` 配合 `--nrd` 或 `--reblur` 并加 `--require-nrd-radiance`，任何非 SH 回退均失败。静态探针 `metrics.json` 记录末 16 帧（不足 16 帧时为全部帧）重建 GPU 时间戳。
 - `--reblur-quality` 复用 `--sr` 的 Convergence 512 SPP 独立参考、能量、运镜与重置断言，只运行 REBLUR 画质检查。任何回退均视为失败。`--sr` 也会检查切换两种 NRD 算法时的超分、尺寸和 HDR 组合。
 - `--nrd-missing` 在不带 NRD.dll 的独立探针副本中验证两种 NRD 请求都能降级，且 FSR 仍实际运行。保留原始 SDK 文件。
 

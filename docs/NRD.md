@@ -2,11 +2,19 @@
 
 ## 路径追踪的主表面降噪
 
-在「设置 → 降噪」中，默认选项为 NRD 4.17.3 的 `RELAX_DIFFUSE_SPECULAR_SH`，也可选择 `REBLUR_DIFFUSE_SPECULAR_SH`。两者都使用项目固定的官方 DXIL 和完整的 `nrd::GetComputeDispatches` 序列。REBLUR 的空间滤波半径和收敛设置来自 Spectrum 的 `331c7d9`。这里沿用 DXRDemo 的 SH 信号，包括原生分辨率。切换算法或改变分辨率后，重建上下文并清空历史。静止时最多累积 30 帧，镜头运动时降至 8 帧。
+在「设置 → 降噪」中，默认选项为 NRD 4.17.3 的 `RELAX_DIFFUSE_SPECULAR_SH`，也可选择 `REBLUR_DIFFUSE_SPECULAR_SH`。两者都使用项目固定的官方 DXIL 和完整的 `nrd::GetComputeDispatches` 序列。REBLUR 的空间滤波半径和收敛设置来自 Spectrum 的 `331c7d9`。默认沿用 DXRDemo 的 SH 信号，包括原生分辨率。切换算法或改变分辨率后，重建上下文并清空历史。静止时最多累积 30 帧，镜头运动时降至 8 帧。
 
-主表面以去调制的漫反射、镜面辐射及各自的亮度加权方向矩为输入。RELAX 使用世界空间次级命中距离。REBLUR 按 `ReblurHitDistanceParameters` 的 `(3, 0.1, 20)`、视图深度与粗糙度归一化距离，漫反射粗糙度取 1。未采样的分量保持零距离，交给 SDK 的 3×3 重建。打包与解包依据实际创建的上下文选择，避免把 REBLUR 的 YCoCg 信号作为 RELAX 的 RGB 读取。解包后共用 SG resolve、超分前的 re-jittering、材质还原及未过滤的照明合成。平滑玻璃反射和透射继续使用各自的 `RELAX_DIFFUSE` 历史。
+SH 主表面以去调制的漫反射、镜面辐射及各自的亮度加权方向矩为输入。RELAX 使用世界空间次级命中距离。REBLUR 按 `ReblurHitDistanceParameters` 的 `(3, 0.1, 20)`、视图深度与粗糙度归一化距离，漫反射粗糙度取 1。未采样的分量保持零距离，交给 SDK 的 3×3 重建。打包与解包依据实际创建的上下文选择，避免把 REBLUR 的 YCoCg 信号作为 RELAX 的 RGB 读取。解包后共用 SG resolve、超分前的 re-jittering、材质还原及未过滤的照明合成。平滑玻璃反射和透射继续使用各自的 `RELAX_DIFFUSE` 历史。
 
 REBLUR 创建失败时尝试 RELAX。若 REBLUR 录制失败，先放弃本帧未提交的命令，再用 RELAX 重建下一帧。NRD 缺失时改用时间累积，仍保留可用的厂商超分。DLSS 光线重建生效时旁路常规降噪。设置文件沿用版本 1 的索引 0–3，新增的索引 4 表示 REBLUR。诊断信息按实际生效的算法显示。
+
+## 原生分辨率的非 SH 主表面降噪
+
+按 Spectrum 的 `MachiDxrBackend.DirectionalNrd` 分流方式，启动进程前可显式设置 `$env:DXR_NRD_RADIANCE = '1'`。在未启用超分时，主表面改用官方 `RELAX_DIFFUSE_SPECULAR` 或 `REBLUR_DIFFUSE_SPECULAR`，状态中标明“非 SH”。用 `$env:DXR_NRD_RADIANCE = $null` 清除后重新启动即可恢复默认 SH。环境变量只在构建重建服务时读取。
+
+这个模式仍分别降噪漫反射和镜面反射。RELAX 打包线性 RGB 与实际命中距离，REBLUR 打包 YCoCg 与归一化距离，按同一算法解包后重乘材质因子并加回未过滤的光照。省去重建端四张方向矩中间纹理和 SG resolve。路径追踪端仍共享原有 PBR 信号，玻璃反射、透射仍各有独立的 RELAX 上下文。任何实际生效的厂商超分（包括 100% 比例）都保留 SH 和 re-jittering，DLSSD 继续旁路 NRD。
+
+非 SH 入口缺失或创建失败时先尝试同算法的 SH 版本。运行中非 SH 调度失败时，丢弃本帧未提交命令，下帧重新录制 SH 信号，避免混用布局。切换算法、分辨率或超分模式时重建所需资源并重置历史。若 NRD 整体不可用，沿用时间累积回退。
 
 ## 2026-12-30 路径追踪对照验证
 
