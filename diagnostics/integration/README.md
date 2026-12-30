@@ -249,3 +249,7 @@ output directory by MSBuild. `ui_settings.py MAIN_HWND SETTINGS_HWND MODEL DENOI
 HDR` drives actual lvt controls using a fresh UIA tree before each action.
 
 Model attribution and terms are bundled with the assets in `SOURCES.md`.
+
+## 可选 SHaRC 验证
+
+`--sharc-active` 强制验证主路径的缓存命中和历史失效，`--sharc-fallback` 验证未配置 SDK 或给出错误目录时仍执行普通追踪。运行命令与硬件条件见 [SHaRC 辐射缓存](../../docs/SHARC.md)。
