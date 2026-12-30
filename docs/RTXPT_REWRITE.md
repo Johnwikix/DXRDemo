@@ -253,3 +253,5 @@ Intel Arc 140T，驱动 32.0.101.8991。SM 6.5 的 TraceRay 与内联、SM 6.9 �
 在同一台 Intel Arc 140T（驱动 32.0.101.8991）上，第二轮 x64 Debug、Release 和集成探针均单独构建，设置持久化的 29 项检查通过。自包含 win-x64 发布目录包含 PRI、三个 XBF 和 DXC。四处输出的 23 个 DXR 着色器文件、原生桥均与当前源码或构建产物逐字节一致，不含光栅专用着色器。原生桥新增主面非 SH 与可选反射运动入口，保留旧版 DLSSD 入口，仍无独立光栅辐射入口。
 
 DXC 编译通过 `lib_6_5` 的 TraceRay、内联两种路径和 `lib_6_9` 的内联、SER、外置 SHaRC 头三种路径。`PrepareRr` 通过 `cs_6_0`。有关 40 项 GPU 契约、反射运动、两轮运镜及不再保留的完整首面缓存，见 [Spectrum 第二轮对照](SPECTRUM_DXR.md)。
+
+同日使用 `c50dd8a` 的 x64 Release 和 lvt 实窗复核按需探测。恢复保存的 FSR 后，打开设置时实际状态为“Fsr: 960 × 540 → 1920 × 1080 · NVIDIA NRD RELAX”。AMD FSR 3.1 已选，XeSS 可选，DLSS 和 DLSSD 禁用。选择关闭后回到原生 RELAX，保存 `ReconstructionMode=0`，测试结束后原设置和备份均逐字节还原。未在 NVIDIA 设备执行 RR 或 OptiX，未模拟设备移除或多显示器切换。
