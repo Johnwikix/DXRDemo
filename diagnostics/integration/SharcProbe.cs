@@ -89,7 +89,7 @@ internal static class SharcProbe
             [material], [], [light], new(-6, -6, 0), new(6, 6, 4), []);
     }
 
-    private static unsafe (uint Queries, uint Hits) ReadStatistics(DxrDevice device, ID3D12Resource source)
+    internal static unsafe (uint Queries, uint Hits) ReadStatistics(DxrDevice device, ID3D12Resource source)
     {
         using var readback = device.Device.CreateCommittedResource(new HeapProperties(HeapType.Readback),
             HeapFlags.None, ResourceDescription.Buffer(16), ResourceStates.CopyDest);
