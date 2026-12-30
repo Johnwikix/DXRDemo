@@ -1,19 +1,39 @@
 # Official NVIDIA NRD integration
 
-The default mesh denoiser is now **NVIDIA NRD 4.17.3 / RELAX_DIFFUSE**. Select it
-in Settings → 降噪. PBR scenes use **RELAX_DIFFUSE_SPECULAR_SH**. Temporal accumulation
-remains a comparison option; the custom RELAX implementation and its resources
-have been removed. SDK absence or failure produces an explicit temporal
-fallback in the status/HUD; the UI disables unavailable SDKs.
+## 路径追踪的主表面降噪
 
-The current mesh materials implement diffuse reflection only. RELAX_DIFFUSE is
-the complete official algorithm for that signal, including prepass, reprojection/
-accumulation, history repair/clamping, anti-firefly and A-trous filtering. The
-adapter consumes every dispatch returned by `nrd::GetComputeDispatches`; stable
-frames currently contain 12 dispatches. This does not expose every NRD algorithm
-in the UI: REBLUR, SIGMA and other variants require their corresponding signals
-and integration. The PBR adapter supplies real diffuse/specular transport,
-first-bounce directional moments and matching material factors to the SH variant.
+在「设置 → 降噪」中，默认选项为 NRD 4.17.3 的 `RELAX_DIFFUSE_SPECULAR_SH`，也可选择 `REBLUR_DIFFUSE_SPECULAR_SH`。两者都使用项目固定的官方 DXIL 和完整的 `nrd::GetComputeDispatches` 序列。REBLUR 的空间滤波半径和收敛设置来自 Spectrum 的 `331c7d9`。这里沿用 DXRDemo 的 SH 信号，包括原生分辨率。切换算法或改变分辨率后，重建上下文并清空历史。静止时最多累积 30 帧，镜头运动时降至 8 帧。
+
+主表面以去调制的漫反射、镜面辐射及各自的亮度加权方向矩为输入。RELAX 使用世界空间次级命中距离。REBLUR 按 `ReblurHitDistanceParameters` 的 `(3, 0.1, 20)`、视图深度与粗糙度归一化距离，漫反射粗糙度取 1。未采样的分量保持零距离，交给 SDK 的 3×3 重建。打包与解包依据实际创建的上下文选择，避免把 REBLUR 的 YCoCg 信号作为 RELAX 的 RGB 读取。解包后共用 SG resolve、超分前的 re-jittering、材质还原及未过滤的照明合成。平滑玻璃反射和透射继续使用各自的 `RELAX_DIFFUSE` 历史。
+
+REBLUR 创建失败时尝试 RELAX。若 REBLUR 录制失败，先放弃本帧未提交的命令，再用 RELAX 重建下一帧。NRD 缺失时改用时间累积，仍保留可用的厂商超分。DLSS 光线重建生效时旁路常规降噪。设置文件沿用版本 1 的索引 0–3，新增的索引 4 表示 REBLUR。诊断信息按实际生效的算法显示。
+
+## 2026-12-30 路径追踪对照验证
+
+Intel Arc 140T（驱动 32.0.101.8991），x64 Release，DXR 内联遍历，SM 6.9，未开启 SER、SHaRC、超分或呈现。原版为 `525721e`。移植版在纯 DXR 分支 `d2392f2` 运行，测试覆盖两分支共享的路径追踪与 NRD 代码。静态和运镜测试共用同一份移植版产物，旧版单独构建。后续的 SHaRC 保护、设置迁移与 RR 队列预算调整不影响本组测试路径。光栅路径另行验证。两版 `--offline --contracts` 均通过 36 项 GPU 契约。以下命令在对应探针输出目录内运行，使用同版主应用的 DXC。
+
+### 静态 Bistro
+
+运行 `--temporal-scene --bistro --width 384 --height 216 --texture-size 256 --frames 32 --reference-frames 4 --reference-spp 16 --spp 1 --bounces 8 --reference-independent --capture-linear`，分别加 `--nrd` 或 `--reblur`。RMS 是末 16 帧的波动，RMSE 对比第 32 帧与独立采样的 64 SPP 参考，均在 `max(x,0)/(1+max(x,0))` 压缩后的 RGB 上计算，越小越好。
+
+| 版本与主面算法 | 原始 RMS | 降噪 RMS | 原始 RMSE | 降噪 RMSE |
+|---|---:|---:|---:|---:|
+| 原版 RELAX | 0.023626969618688144 | 0.0005580153654639149 | 0.033590657572787695 | 0.024045282060365235 |
+| 移植版 RELAX | 0.023411424849428444 | 0.0005411216486123435 | 0.03369521018117692 | 0.024077049087780824 |
+| 移植版 REBLUR | 0.023411431823816255 | 0.0008788463173470495 | 0.03369521269181625 | 0.023671577080387935 |
+
+在这组样本中，移植后 RELAX 的帧间波动比原版小，参考误差略高。换用 REBLUR 后，参考误差更低，帧间波动更大。两种主面算法均要求实际 NRD 调度，未报告 D3D12 Error 或 Corruption。各次独立参考重新生成，移植版 RELAX 与 REBLUR 的参考 PNG 分别有 18、17 个像素与原版不同，共 82,944 个像素。结果仅描述该视角和样本预算。
+
+### Bistro 运镜
+
+使用 `--offline --motion --bistro --production --nrd --width 384 --height 216 --spp 1 --bounces 8 --texture-size 256`。两版依次独立运行，同一 64 帧轨迹，前 16 帧预热，后 48 帧涵盖环绕、平移、视野调整与停止。GPU 时间戳覆盖追踪和重建（含 NRD 与显示编码），不含加载、AS 构建、着色器编译、回读、PNG 写入或 Present。合计取逐帧两段之和的中位数。误差检查主表面与透射虚面，另验证运动 8 帧、静止 30 帧历史。
+
+| 版本 | 运动矢量最大采样误差（输入像素） | 追踪 p50 (ms) | 重建 p50 (ms) | 合计 p50 (ms) |
+|---|---:|---:|---:|---:|
+| 原版 RELAX | 0.01548004150390625 | 30.014505208333333 | 2.832369791666667 | 33.20833333333333 |
+| 移植版 RELAX | 0.01548004150390625 | 25.069322916666668 | 2.865390625 | 27.944166666666668 |
+
+两次运行没有同时执行其他验证探针。单轮独立进程的功耗、频率和后台负载可能不同，不能据此推算持续帧率或把差异归因于某一项优化。运镜模式使用完整 NRD 信号，未触发 RR 光学队列。另用仅移植 REBLUR 的 `f8fc6ff` 执行相同运镜，将 `--nrd` 换成 `--reblur`，最大运动误差为 0.01548004150390625 输入像素。该机不支持实际 DLSS RR。
 
 ## 2026-11-22 NRD 提交与临时池
 

@@ -52,8 +52,8 @@ generation is included. The optional vendor SDK bridge currently targets x64.
    hundred frames for its residual path noise. NRD retains its own adaptive
    30-frame stationary / 8-frame moving histories;
    it is not an unlimited Monte Carlo reference accumulator. The default
-   **NVIDIA NRD RELAX** mode uses the official SDK;
-   PBR scenes use its SH variant with material demodulation, SG resolve and
+   **NVIDIA NRD RELAX** mode and optional **NRD REBLUR** mode use the official
+   SDK. Both use primary SH signals with material demodulation, SG resolve and
    re-jittering before SR. Glass is composited after opaque denoising, using
    current-frame reprojection and traced cache misses; its closest-surface motion
    replaces background motion for SR. Traced fallback lighting has a separate

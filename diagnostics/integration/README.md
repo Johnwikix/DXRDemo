@@ -40,6 +40,13 @@ Use `--rr-4k` instead of `--dlss-4k` for DLSS Ray Reconstruction without NRD.
 The normal path uses SM 6.9 inline traversal without reordering; `--reorder`
 enables material-coherent SER, and `--legacy-trace` (`--no-ser` alias) selects the TraceRay fallback.
 
+## REBLUR 主表面验证
+
+- `--offline --production --reblur` 强制执行官方主表面 REBLUR SH，平滑玻璃继续走独立 RELAX。可加 `--motion --bistro --width 384 --height 216 --spp 1 --bounces 8 --texture-size 256`，检查运镜、主面和透射运动矢量、8/30 帧历史以及 D3D12 错误。
+- `--temporal-scene --bistro --reblur --width 384 --height 216 --texture-size 256 --frames 32 --reference-frames 4 --reference-spp 16 --spp 1 --bounces 8 --reference-independent` 保存与独立 64 SPP 参考图的误差及后 16 帧的波动。用 `--nrd` 替换 `--reblur` 可在相同设置下测 RELAX。
+- `--reblur-quality` 复用 `--sr` 的 Convergence 512 SPP 独立参考、能量、运镜与重置断言，只运行 REBLUR 画质检查。任何回退均视为失败。`--sr` 也会检查切换两种 NRD 算法时的超分、尺寸和 HDR 组合。
+- `--nrd-missing` 在不带 NRD.dll 的独立探针副本中验证两种 NRD 请求都能降级，且 FSR 仍实际运行。保留原始 SDK 文件。
+
 ## Temporal camera-motion validation
 
 `--offline --motion` renders 64 deterministic frames: 16 stationary warmup, 16 orbit,
@@ -189,8 +196,7 @@ old 64-frame limit, mapped brightness and history reset. GPU means are compared
 with independent CPU averages; changing jitter must preserve counts at stable
 glass instances. These regressions reject capped, clipped or reprojected means.
 Current metrics and limitations are recorded in [NRD verification](../../docs/NRD.md).
-The custom RELAX mode has been removed; current denoisers are Off, Temporal and
-official NRD.
+Current denoiser choices are Off, Temporal, official NRD RELAX, OptiX and official NRD REBLUR.
 
 `IntegrationProbe.exe --lighting` exercises ReSTIR DI and refractive photon caustics
 with synthetic fixtures and the D3D12 debug layer. It checks many-light and emissive
