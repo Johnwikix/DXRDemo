@@ -94,7 +94,7 @@ internal sealed unsafe partial class DxrSceneBackend
             SharcStatus = "SHaRC " + ActualShaderModel;
             return true;
         }
-        catch (Exception error) when (error is InvalidOperationException ||
+        catch (Exception error) when (error is InvalidOperationException or OutOfMemoryException ||
             error is SharpGenException native && unchecked((uint)native.ResultCode.Code) is 0x80070057 or 0x80004001 or 0x887A0004 or 0x8007000E)
         {
             SharcStatus = "SHaRC 回退到普通路径追踪：" + error.Message;
