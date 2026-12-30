@@ -34,6 +34,7 @@ internal static class TemporalSceneProbe
         if (requireSharc && !args.Contains("--reference-independent"))
             throw new ArgumentException("--require-sharc 需要 --reference-independent，保证参考帧不查询缓存。");
         bool reblur = args.Contains("--reblur");
+        bool requireRadiance = args.Contains("--require-nrd-radiance");
         bool useNrd = args.Contains("--nrd") || reblur;
         bool useOptix = args.Contains("--optix");
         if (useNrd && useOptix) throw new ArgumentException("Choose --nrd or --optix.");
@@ -78,9 +79,10 @@ internal static class TemporalSceneProbe
         Require(reconstruction.LinearPipelineActive && reconstruction.Status.NrdActive == useNrd, reconstruction.Status.Message);
         Require(!useOptix || reconstruction.Status.OptixActive, reconstruction.Status.Message);
         Require(reconstruction.Status.ReblurActive == reblur, reconstruction.Status.Message);
+        if (requireRadiance) Require(reconstruction.RadianceActive, reconstruction.Status.Message);
         if (useNrd) reconstruction.PrepareStablePlanes();
         float exposureStops = RtxptAssets.InitialExposure(RtxptScene.Bistro);
-        string directory = Path.GetFullPath(outputDirectory ?? ($"output/temporal-bistro-{width}x{height}" + (reblur ? "-reblur" : useNrd ? "-nrd" : "") + (requireSharc ? "-sharc" : ""))); Directory.CreateDirectory(directory);
+        string directory = Path.GetFullPath(outputDirectory ?? ($"output/temporal-bistro-{width}x{height}" + (reblur ? "-reblur" : useNrd ? "-nrd" : "") + (reconstruction.RadianceActive ? "-radiance" : "") + (requireSharc ? "-sharc" : ""))); Directory.CreateDirectory(directory);
         int pixelChannels = width * height * 3;
         double[] rawSum = new double[pixelChannels], rawSquare = new double[pixelChannels];
         double[] temporalSum = new double[pixelChannels], temporalSquare = new double[pixelChannels];
@@ -88,6 +90,8 @@ internal static class TemporalSceneProbe
         float[]? lastTemporal = null;
         var checkpoints = new List<object>();
         int measuredFrames = Math.Min(frames, 16);
+        // 同一批末帧的 GPU 时间戳和画质读回对齐，保留原始值供离线计算中位数。
+        double[] measuredReconstruction = new double[measuredFrames];
         for (int frame = 0; frame < frames; frame++)
         {
             backend.Trace(camera, frame, samples, bounces, default, environment, raw, normals, surfaces, guide, signals, opaqueForNrd: useNrd, optixGuides: useOptix);
@@ -95,6 +99,7 @@ internal static class TemporalSceneProbe
                 reblur ? RayTraceDenoiserMode.NrdReblur : useNrd ? RayTraceDenoiserMode.NrdRelax : useOptix ? RayTraceDenoiserMode.Optix : RayTraceDenoiserMode.TemporalOnly,
                 HdrRenderParameters.Default, 1.0 / 60, guide, camera, signals, exposureStops, transparentBackend: useNrd ? backend : null), reconstruction.Status.Message);
             Require(!useOptix || reconstruction.Status.OptixActive && reconstruction.OptixDispatchCount == frame + 1, reconstruction.Status.Message);
+            if (requireRadiance) Require(reconstruction.RadianceActive && reconstruction.NrdDispatchCount > 5, "非 SH NRD 未真实执行。");
             if (reblur) Require(reconstruction.Status.ReblurActive && reconstruction.NrdDispatchCount > 5, "REBLUR did not execute.");
             int number = frame + 1;
             bool capture = number is 1 or 4 or 8 or 16 or 32 or 64 or 128 or 256 or 1024 || number == frames;
@@ -141,7 +146,11 @@ internal static class TemporalSceneProbe
                 Console.WriteLine($"Bistro frame {number}: {history}, raw-vs-temporal RMSE={difference:F6}, " +
                     $"mean linear raw/temporal={rawStats.Linear:E3}/{temporalStats.Linear:E3}, raw max={rawStats.Maximum:E2}");
             }
-            if (measure) Accumulate(rawFrame, temporal, rawSum, rawSquare, temporalSum, temporalSquare);
+            if (measure)
+            {
+                measuredReconstruction[frame - (frames - measuredFrames)] = reconstruction.GpuMilliseconds;
+                Accumulate(rawFrame, temporal, rawSum, rawSquare, temporalSum, temporalSquare);
+            }
             if (number == frames) { lastRaw = rawFrame; lastTemporal = temporal; }
         }
         Require(lastRaw != null && lastTemporal != null, "Missing final Bistro frame");
@@ -191,6 +200,7 @@ internal static class TemporalSceneProbe
             Require(message.Severity is not (MessageSeverity.Error or MessageSeverity.Corruption), message.Description);
         }
         var result = new { scene = asset.Name, gpu = GpuName(device), denoiser = reblur ? "NrdReblur" : useNrd ? "NrdRelax" : useOptix ? "Optix" : "TemporalOnly", width, height, samples, bounces, frames,
+            radiance = reconstruction.RadianceActive, lateReconstructionGpuMilliseconds = measuredReconstruction,
             sharc = new { active = backend.SharcActive, statistics = requireSharc, updates, resets, queries, hits },
             optixDispatches = reconstruction.OptixDispatchCount, optixGpuMilliseconds = reconstruction.OptixGpuMilliseconds,
             fireflyThreshold, adaptiveLighting = backend.AdaptiveLightingEnabled, caustics = backend.CausticsEnabled,

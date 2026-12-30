@@ -24,6 +24,7 @@ internal static class OfflineProbe
         if (bistro && convergence) throw new ArgumentException("Choose either --bistro or --convergence.");
         bool contracts = args.Contains("--contracts"), production = args.Contains("--production");
         bool reblur = args.Contains("--reblur");
+        bool requireRadiance = args.Contains("--require-nrd-radiance");
         if (reblur && (contracts || cpuOnly)) throw new ArgumentException("--reblur requires a rendered PBR scene.");
         bool stable = args.Contains("--stable"), nrd = args.Contains("--nrd") || reblur;
         var denoiser = reblur ? RayTraceDenoiserMode.NrdReblur : RayTraceDenoiserMode.NrdRelax;
@@ -32,6 +33,8 @@ internal static class OfflineProbe
         if (rr && (nrd || stable)) throw new ArgumentException("Ray Reconstruction consumes raw signals; omit --nrd and --stable.");
         if (motion && (rr || contracts || cpuOnly)) throw new ArgumentException("--motion requires the NRD scene path and cannot be combined with --rr-4k, --contracts or --cpu-only.");
         if ((dlss && !rr) || motion) nrd = true;
+        if (requireRadiance && (!nrd || dlss || contracts || cpuOnly))
+            throw new ArgumentException("--require-nrd-radiance requires native --nrd or --reblur.");
         if (nrd) stable = true;
         await OfflineFeatureChecks.RunCpu();
         ValidateLightWeights();
@@ -133,6 +136,7 @@ internal static class OfflineProbe
                 "Explicit 4K DLSS / 50% input configuration unavailable.");
             if (nrd) Require(reconstruction.Status.NrdActive, "NRD is unavailable for the explicit --nrd check.");
             Require(reconstruction.Status.ReblurActive == reblur, reconstruction.Status.Message);
+            if (requireRadiance) Require(reconstruction.RadianceActive, reconstruction.Status.Message);
             reconstruction.PrepareStablePlanes();
         }
         double setupMilliseconds = timer.Elapsed.TotalMilliseconds;
@@ -204,7 +208,7 @@ internal static class OfflineProbe
             }
             Require(backend.TraceDispatchCount == frameCount && backend.PhotonBuildCount == 0, "Motion sequence frame contract violated");
             var motionResult = new { scene = asset.Name, gpu = GpuName(device), width, height, outputWidth = target!.Width, outputHeight = target.Height,
-                samples, bounces, textureLimit, frames = frameCount, stablePlanes = true, nrd = true, reblur, dlss,
+                samples, bounces, textureLimit, frames = frameCount, stablePlanes = true, nrd = true, reblur, radiance = reconstruction!.RadianceActive, dlss,
                 temporalValidation = true, maxMotionError, frameDetails = frames };
             string motionJson = JsonSerializer.Serialize(motionResult, new JsonSerializerOptions { WriteIndented = true });
             File.WriteAllText(Path.Combine(motionDirectory, "motion.json"), motionJson);
@@ -335,7 +339,7 @@ internal static class OfflineProbe
             textureGpuBytes = asset.Textures.Sum(t => (t.Bc7Mips ?? t.Mips).Sum(m => (long)m.Length)),
             frames = backend.TraceDispatchCount, photonPasses = backend.PhotonBuildCount,
             referenceMode = backend.ReferenceMode, adaptiveLighting = production, hdrEnvironment = asset.EnvironmentMap != null,
-            stablePlanes = stable, nrd, reblur, rayReconstruction = rr, reflectionPixels, transmissionPixels, virtualGuidePixels,
+            stablePlanes = stable, nrd, reblur, radiance = reconstruction?.RadianceActive ?? false, rayReconstruction = rr, reflectionPixels, transmissionPixels, virtualGuidePixels,
             meanRadiance = energy / (width * height * 3), hitPixels, invalidSignals, maxRecompositionError,
             setupMilliseconds, frameMilliseconds, traceGpuMilliseconds = backend.TraceGpuMilliseconds, reconstructionMilliseconds,
             reconstructionGpuMilliseconds, inlineTraversal = backend.InlineTraversalActive, serRequested = backend.ReorderThreads, serActive = backend.SerActive,

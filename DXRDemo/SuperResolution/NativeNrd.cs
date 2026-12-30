@@ -34,6 +34,8 @@ internal static unsafe partial class NativeNrd
     internal static partial int CreatePbr(nint device, uint width, uint height, out nint context);
     [LibraryImport("DXRDemo.Reconstruction", EntryPoint = "NrdCreateReblur")]
     internal static partial int CreateReblur(nint device, uint width, uint height, out nint context);
+    [LibraryImport("DXRDemo.Reconstruction", EntryPoint = "NrdCreatePbrRadiance")]
+    internal static partial int CreatePbrRadiance(nint device, uint width, uint height, uint reblur, out nint context);
     [LibraryImport("DXRDemo.Reconstruction", EntryPoint = "NrdCreateOpticalPair")]
     internal static partial int CreateOpticalPair(nint device, uint width, uint height, out nint reflection, out nint transmission);
     [LibraryImport("DXRDemo.Reconstruction", EntryPoint = "NrdExecute")]

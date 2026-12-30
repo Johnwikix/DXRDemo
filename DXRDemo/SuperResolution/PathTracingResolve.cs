@@ -51,6 +51,9 @@ internal sealed unsafe class PathTracingResolve : IDisposable
     private nint _constantPointer;
     private nint _nrdContext;
     private bool _reblurActive;
+    private bool _radianceFailed;
+    internal bool PreferRadiance { get; init; } = Environment.GetEnvironmentVariable("DXR_NRD_RADIANCE") == "1";
+    internal bool RadianceActive { get; private set; }
     private StablePlaneDenoiser? _stablePlanes;
     private int _descriptorStride;
     private ID3D12Resource _color = null!, _depth = null!, _motion = null!, _reactive = null!;
@@ -189,6 +192,19 @@ internal sealed unsafe class PathTracingResolve : IDisposable
         nint device = _gpu.Device.NativePointer;
         if (!pbr)
             return NativeNrd.Create(device, (uint)width, (uint)height, out _nrdContext);
+        if (PreferRadiance && !_radianceFailed && _reconstruction.Status.Active == ReconstructionMode.Off)
+        {
+            try
+            {
+                if (NativeNrd.CreatePbrRadiance(device, (uint)width, (uint)height, reblur ? 1u : 0u, out _nrdContext) == 0)
+                {
+                    _reblurActive = reblur;
+                    RadianceActive = true;
+                    return 0;
+                }
+            }
+            catch (EntryPointNotFoundException) { _radianceFailed = true; } // 旧桥保留 SH。
+        }
         if (reblur)
         {
             try
@@ -268,10 +284,13 @@ internal sealed unsafe class PathTracingResolve : IDisposable
                     {
                         _nrdSpecInput = Texture(width, height, Format.R16G16B16A16_Float);
                         _nrdSpecOutput = Texture(width, height, Format.R16G16B16A16_Float);
-                        _nrdDiffShInput = Texture(width, height, Format.R16G16B16A16_Float);
-                        _nrdSpecShInput = Texture(width, height, Format.R16G16B16A16_Float);
-                        _nrdDiffShOutput = Texture(width, height, Format.R16G16B16A16_Float);
-                        _nrdSpecShOutput = Texture(width, height, Format.R16G16B16A16_Float);
+                        if (!RadianceActive)
+                        {
+                            _nrdDiffShInput = Texture(width, height, Format.R16G16B16A16_Float);
+                            _nrdSpecShInput = Texture(width, height, Format.R16G16B16A16_Float);
+                            _nrdDiffShOutput = Texture(width, height, Format.R16G16B16A16_Float);
+                            _nrdSpecShOutput = Texture(width, height, Format.R16G16B16A16_Float);
+                        }
                         _glassColor = Texture(width, height, Format.R16G16B16A16_Float);
                         _glassRaw = Texture(width, height, Format.R16G16B16A16_Float);
                         for (int i = 0; i < 2; i++)
@@ -329,6 +348,8 @@ internal sealed unsafe class PathTracingResolve : IDisposable
             _configuration.Width, _configuration.Height, message + (active == ReconstructionMode.DlssRayReconstruction ? " · DLSSD（已旁路常规降噪）" : _reblurActive ? " · NVIDIA NRD REBLUR" :
                 _nrdContext != 0 ? (_configuration.Reblur ? " · REBLUR 不可用，已回退到 NRD RELAX" : " · NVIDIA NRD RELAX") :
                 _configuration.Nrd ? $" · NRD 不可用，使用时间累积：{_nrdMessage}" : "") +
+                (RadianceActive ? "（非 SH）" : PreferRadiance && _nrdContext != 0 && _configuration.Pbr && active == ReconstructionMode.Off
+                    ? "（非 SH 不可用，使用 SH）" : "") +
                 (active == ReconstructionMode.DlssRayReconstruction || !_configuration.Optix ? "" : _optixContext != 0 ?
                 active == ReconstructionMode.Off ? " · NVIDIA OptiX AI（渐进累积）" : " · NVIDIA OptiX AI（光照累积 + SR）" :
                 $" · OptiX 不可用，使用时间累积：{_optixMessage}"), _nrdAvailable, _nrdContext != 0, _optixAvailable, _optixContext != 0, _reblurActive));
@@ -530,7 +551,7 @@ internal sealed unsafe class PathTracingResolve : IDisposable
             // Reset the progressive image without suppressing the SR motion vectors.
             Control = new(_reset ? 1 : 0, (int)denoiser, useOptix && Active == ReconstructionMode.Off && resetOptix ? 1 : 0, cameraChanged ? 1 : 0),
             Output = new(hdr.IsHdrEnabled ? 1 : 0, hdr.SdrWhiteLevelInNits, hdr.MaxLuminanceInNits, exposure),
-            Projection = new(MathF.Tan(camera.VerticalFov * .5f), camera.Near, camera.Far, pbr != null ? 1 : 0),
+            Projection = new(MathF.Tan(camera.VerticalFov * .5f), camera.Near, camera.Far, RadianceActive ? 2 : pbr != null ? 1 : 0),
             PreviousProjection = new(MathF.Tan(_previousCamera.VerticalFov * .5f), _previousCamera.Near, _previousCamera.Far, _reblurActive ? 1 : 0),
             Lighting = new(directLight != null ? 1 : 0, 0, Active != ReconstructionMode.Off ? 1 : 0, useOptix && Active != ReconstructionMode.Off ? 1 : 0),
             GlassControl = new(resetGlass ? 1 : 0, _rrReflectionMotion != null ? 1 : 0, 0, 0)
@@ -633,11 +654,14 @@ internal sealed unsafe class PathTracingResolve : IDisposable
                 if (pbr != null)
                 {
                     Uav(1, 6, _nrdSpecInput);
-                    Uav(1, 8, _nrdDiffShInput);
-                    Uav(1, 9, _nrdSpecShInput);
                     Transition(_nrdSpecInput, ResourceStates.NonPixelShaderResource, ResourceStates.UnorderedAccess);
-                    Transition(_nrdDiffShInput, ResourceStates.NonPixelShaderResource, ResourceStates.UnorderedAccess);
-                    Transition(_nrdSpecShInput, ResourceStates.NonPixelShaderResource, ResourceStates.UnorderedAccess);
+                    if (!RadianceActive)
+                    {
+                        Uav(1, 8, _nrdDiffShInput);
+                        Uav(1, 9, _nrdSpecShInput);
+                        Transition(_nrdDiffShInput, ResourceStates.NonPixelShaderResource, ResourceStates.UnorderedAccess);
+                        Transition(_nrdSpecShInput, ResourceStates.NonPixelShaderResource, ResourceStates.UnorderedAccess);
+                    }
                 }
                 Transition(_color, ResourceStates.NonPixelShaderResource, ResourceStates.UnorderedAccess);
                 Transition(_viewZ, ResourceStates.NonPixelShaderResource, ResourceStates.UnorderedAccess);
@@ -649,8 +673,11 @@ internal sealed unsafe class PathTracingResolve : IDisposable
                 if (pbr != null)
                 {
                     Transition(_nrdSpecInput, ResourceStates.UnorderedAccess, ResourceStates.NonPixelShaderResource);
-                    Transition(_nrdDiffShInput, ResourceStates.UnorderedAccess, ResourceStates.NonPixelShaderResource);
-                    Transition(_nrdSpecShInput, ResourceStates.UnorderedAccess, ResourceStates.NonPixelShaderResource);
+                    if (!RadianceActive)
+                    {
+                        Transition(_nrdDiffShInput, ResourceStates.UnorderedAccess, ResourceStates.NonPixelShaderResource);
+                        Transition(_nrdSpecShInput, ResourceStates.UnorderedAccess, ResourceStates.NonPixelShaderResource);
+                    }
                 }
                 // .NET 10: 值类型矩阵直接写入栈上的 ABI 帧，复用 NRD 资源，不在渲染循环分配数组。
                 NativeNrd.Frame nrdFrame = new()
@@ -674,14 +701,24 @@ internal sealed unsafe class PathTracingResolve : IDisposable
                     SpecularOutput = pbr != null ? _nrdSpecOutput.NativePointer : 0,
                     DenoisingRange = camera.Far,
                     MaxAccumulatedFrames = cameraChanged ? NativeNrd.MotionMaxAccumulatedFrames : NativeNrd.DefaultMaxAccumulatedFrames,
-                    DiffuseSh = pbr != null ? _nrdDiffShInput.NativePointer : 0,
-                    SpecularSh = pbr != null ? _nrdSpecShInput.NativePointer : 0,
-                    DiffuseShOutput = pbr != null ? _nrdDiffShOutput.NativePointer : 0,
-                    SpecularShOutput = pbr != null ? _nrdSpecShOutput.NativePointer : 0
+                    DiffuseSh = pbr != null && !RadianceActive ? _nrdDiffShInput.NativePointer : 0,
+                    SpecularSh = pbr != null && !RadianceActive ? _nrdSpecShInput.NativePointer : 0,
+                    DiffuseShOutput = pbr != null && !RadianceActive ? _nrdDiffShOutput.NativePointer : 0,
+                    SpecularShOutput = pbr != null && !RadianceActive ? _nrdSpecShOutput.NativePointer : 0
                 };
                 if (NativeNrd.Execute(_nrdContext, _gpu.CommandList.NativePointer, &nrdFrame) != 0)
                 {
                     string error = Marshal.PtrToStringUTF8(NativeNrd.Diagnostic()) ?? "NRD 执行失败";
+                    if (RadianceActive)
+                    {
+                        // 已录入的信号布局不能交给 SH 上下文；下一帧重录并避免循环重试。
+                        Discard();
+                        _radianceFailed = true;
+                        _configured = false;
+                        var previous = _configuration;
+                        Configure(previous.Mode, previous.Scale, target.Width, target.Height, nrd: true, pbr: true, reblur: previous.Reblur);
+                        return false;
+                    }
                     if (!_reblurActive) throw new InvalidOperationException(error);
                     // 放弃含 REBLUR 打包数据的命令，下一帧按 RELAX 契约重录。保留 SR 和原请求，避免逐帧重试。
                     Discard();
@@ -699,8 +736,11 @@ internal sealed unsafe class PathTracingResolve : IDisposable
                 {
                     Srv(2, 10, _nrdSpecOutput);
                     Srv(2, 12, _nrdNormals);
-                    Srv(2, 18, _nrdDiffShOutput);
-                    Srv(2, 19, _nrdSpecShOutput);
+                    if (!RadianceActive)
+                    {
+                        Srv(2, 18, _nrdDiffShOutput);
+                        Srv(2, 19, _nrdSpecShOutput);
+                    }
                     Srv(2, 3, _viewZ);
                 }
                 Uav(2, 0, _color);
@@ -901,6 +941,7 @@ internal sealed unsafe class PathTracingResolve : IDisposable
             nint context = _nrdContext;
             _nrdContext = 0;
             _reblurActive = false;
+            RadianceActive = false;
             cleanup.Run(() => NativeNrd.Destroy(context));
         }
         if (_optixContext != 0)

@@ -14,8 +14,8 @@ cbuffer FrameConstants : register(b0)
     float4 Jitter;           // current and previous ray sample offsets, in input pixels
     float4 Control;          // global reset, denoiser mode, progressive-only reset, unjittered camera changed
     float4 OutputParameters;// HDR, SDR white nits, peak nits, unused
-    float4 Projection;      // tan(vertical FOV / 2), near, far, PBR scene
-    float4 PreviousProjection; // previous tan(vertical FOV / 2), near, far, use REBLUR for primary SH
+    float4 Projection;      // tan(vertical FOV / 2), near, far, 0 = diffuse, 1 = PBR SH, 2 = PBR radiance
+    float4 PreviousProjection; // previous tan(vertical FOV / 2), near, far, use REBLUR for primary
     float4 Lighting;        // separate mesh direct light, transparent pass, temporal SR, OptiX residual
     float4 GlassControl;    // x: reset glass history, y: generate DLSSD reflection motion
 };
@@ -323,23 +323,42 @@ void PrepareNrd(uint3 tid : SV_DispatchThreadID)
     if (Projection.w != 0)
     {
         float4 d = PbrDiffuse[p], s = PbrSpecular[p];
-        float4 shD, shS;
-        float3 directionD = PbrDiffuseSh[p].xyz / max(_NRD_Luminance(d.rgb), 1e-8);
-        float3 directionS = PbrSpecularSh[p].xyz / max(_NRD_Luminance(s.rgb), 1e-8);
+        float hitD = sky ? 0 : d.a;
+        float hitS = sky ? 0 : s.a;
         if (PreviousProjection.w != 0)
         {
             // 与 nrd::ReblurHitDistanceParameters 一致。跳过的 lobe 必须保留零距离，交给 SDK 重建。
             float3 parameters = float3(3, .1, 20);
             float roughness = NRD_FrontEnd_UnpackNormalAndRoughness(FloatNormalRoughness[p]).w;
-            float hitD = sky || d.a <= 0 ? 0 : REBLUR_FrontEnd_GetNormHitDist(d.a, viewZ, parameters, 1);
-            float hitS = sky || s.a <= 0 ? 0 : REBLUR_FrontEnd_GetNormHitDist(s.a, viewZ, parameters, roughness);
+            hitD = hitD <= 0 ? 0 : REBLUR_FrontEnd_GetNormHitDist(hitD, viewZ, parameters, 1);
+            hitS = hitS <= 0 ? 0 : REBLUR_FrontEnd_GetNormHitDist(hitS, viewZ, parameters, roughness);
+        }
+        [branch] if (Projection.w == 2)
+        {
+            if (PreviousProjection.w != 0)
+            {
+                Color[p] = REBLUR_FrontEnd_PackRadianceAndNormHitDist(sky ? 0 : d.rgb, hitD, true);
+                PackedSpecular[p] = REBLUR_FrontEnd_PackRadianceAndNormHitDist(sky ? 0 : s.rgb, hitS, true);
+            }
+            else
+            {
+                Color[p] = RELAX_FrontEnd_PackRadianceAndHitDist(sky ? 0 : d.rgb, hitD, true);
+                PackedSpecular[p] = RELAX_FrontEnd_PackRadianceAndHitDist(sky ? 0 : s.rgb, hitS, true);
+            }
+            return;
+        }
+        float4 shD, shS;
+        float3 directionD = PbrDiffuseSh[p].xyz / max(_NRD_Luminance(d.rgb), 1e-8);
+        float3 directionS = PbrSpecularSh[p].xyz / max(_NRD_Luminance(s.rgb), 1e-8);
+        if (PreviousProjection.w != 0)
+        {
             Color[p] = REBLUR_FrontEnd_PackSh(sky ? 0 : d.rgb, hitD, directionD, shD, true);
             PackedSpecular[p] = REBLUR_FrontEnd_PackSh(sky ? 0 : s.rgb, hitS, directionS, shS, true);
         }
         else
         {
-            Color[p] = RELAX_FrontEnd_PackSh(sky ? 0 : d.rgb, sky ? 0 : d.a, directionD, shD, true);
-            PackedSpecular[p] = RELAX_FrontEnd_PackSh(sky ? 0 : s.rgb, sky ? 0 : s.a, directionS, shS, true);
+            Color[p] = RELAX_FrontEnd_PackSh(sky ? 0 : d.rgb, hitD, directionD, shD, true);
+            PackedSpecular[p] = RELAX_FrontEnd_PackSh(sky ? 0 : s.rgb, hitS, directionS, shS, true);
         }
         PackedDiffuseSh[p] = sky ? 0 : shD;
         PackedSpecularSh[p] = sky ? 0 : shS;
@@ -359,7 +378,22 @@ void ComposeNrd(uint3 tid : SV_DispatchThreadID)
     float viewZ = dot(surface.xyz - CameraOrigin.xyz, CameraForward.xyz);
     // NRD leaves pixels beyond denoisingRange unwritten, including sky.
     float3 color;
-    if (Projection.w != 0) {
+    [branch] if (Projection.w == 2)
+    {
+        float3 d, s;
+        if (PreviousProjection.w != 0)
+        {
+            d = REBLUR_BackEnd_UnpackRadianceAndNormHitDist(Reconstructed[p]).rgb;
+            s = REBLUR_BackEnd_UnpackRadianceAndNormHitDist(SpecularReconstructed[p]).rgb;
+        }
+        else
+        {
+            d = RELAX_BackEnd_UnpackRadiance(Reconstructed[p]).rgb;
+            s = RELAX_BackEnd_UnpackRadiance(SpecularReconstructed[p]).rgb;
+        }
+        color = d * PbrDiffuseFactor[p].rgb + s * PbrSpecularFactor[p].rgb + PbrUnfiltered[p].rgb;
+    }
+    else if (Projection.w != 0) {
         NRD_SG diffuse, specular;
         if (PreviousProjection.w != 0)
         {
