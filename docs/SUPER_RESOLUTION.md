@@ -225,7 +225,7 @@ directory. Starting the DLL with `dotnet.exe` instead can produce
 `diagnostics/integration/output/`. SDK versions, byte hashes and deployment rules
 are in `External/Upscalers/README.md`.
 
-## DLSS Ray Reconstruction (DLSSD): implemented, execution deliberately deferred
+## DLSS Ray Reconstruction (DLSSD)
 
 The x64 native adapter now creates `NVSDK_NGX_Feature_RayReconstruction` through
 `NGX_D3D12_CREATE_DLSSD_EXT` and evaluates it through `NGX_D3D12_EVALUATE_DLSSD_EXT`.
@@ -249,11 +249,18 @@ feature-creation failures and evaluation failures report an explicit fallback
 to conventional denoising plus DLSS SR when available,
 otherwise native resolution. NGX errors are included in the status text.
 
-**At the user's request, no DLSSD feature has been created or evaluated for
-verification.** Native/C# compilation and resource-plumbing review are complete;
-RTX execution, model/driver compatibility, matrix interpretation, motion quality,
-disocclusion and glass quality remain user checks. Previous Intel FSR/XeSS results
-above do not validate RR. `--glass` tests DXR/NRD and never executes DLSSD.
+<a id="rr-reflection-motion"></a>
+### RR 镜面虚像运动
+
+仅在 DLSSD 实际生效时，`PrepareRr` 可利用已有的理想镜面命中距离，向本项目固定 NGX 头中的 `pInMotionVectorsReflections` 提供独立运动矢量。静态几何的反射虚像位于入射线向前延长相同距离的位置。当前和上一相机均以无抖动投影计算其位置，输出上一帧减当前帧的输入像素位移。没有额外光线或计算派发。
+
+仅使用粗糙度低于 0.35 的有效不透明命中。天空、覆盖变化、玻璃已有虚面、无效距离、当前或上一相机近远裁剪范围外的虚像沿用主运动。历史重置时写零。此近似适用于静态局部平面，不建模动态对象的运动及曲面反射的视差变化。
+
+默认开启。可在进程启动前设置 `$env:DXR_RR_REFLECTION_MOTION = '0'` 关闭，清除变量后重启恢复。仅为 RR 按输入尺寸增加一张 `R16G16_FLOAT` 纹理，未计对齐为每像素 4 字节。使用已有描述符表，生成时为 UAV，提交给 NGX 前恢复为非像素着色器读状态，随尺寸资源一起释放。显存分配失败时跳过新增输入。
+
+`ReconstructionExecuteDlssdV2` 在原有 240 字节帧结构之外接收可选纹理，保留旧入口。加载旧桥缺少新入口或厂商拒绝附加引导时，丢弃未提交的命令并重置历史，下帧用标准 DLSSD 重试。再次失败则沿用常规降级策略。
+
+2026-12-30 在 Intel Arc 140T（驱动 32.0.101.8991）执行 `--rr-motion`。合成 17×11 输入的运动、静止、重置最大误差分别为 0.0019388199、0.0019388199、0 输入像素，D3D12 Error/Corruption 为 0。该探针验证 GPU 生成的运动与独立 CPU 投影吻合。此设备不能运行 NGX DLSSD，厂商模型效果、反遮挡与实际玻璃画质仍待 RTX 硬件验证。
 
 To exercise it manually, open the packaged convenience store on a supported RTX
 device and select “NVIDIA DLSS 光线重建（DLSSD）” under “超分辨率 / 光线重建”.

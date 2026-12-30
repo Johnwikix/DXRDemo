@@ -4,6 +4,8 @@
 
 `--common-frame` 检查 LinearFrame 与 NativeTAA 的响应、遮挡失效和相机切换，对照 SDR/HDR 的 CPU 编码，并检查 DXR 上传、加速结构与相机复用、可用的实际 SR/RR、失败候选和尺寸变化。光栅专用探针在 `codex/dxr-raster` 分支维护。
 
+`--rr-motion` 运行生产 `PrepareRr` 计算着色器，用独立的 CPU 镜面反射与投影检查 17×11 运动、静止和重置结果。覆盖视野、相机旋转平移、抖动、斜射线的深度裁剪和主运动回退。最大误差必须小于 0.002 输入像素，D3D12 Error/Corruption 必须为零。此项不需要 NVIDIA 硬件，不执行 NGX。参见 [反射运动](../../docs/SUPER_RESOLUTION.md#rr-reflection-motion)。
+
 `--optical-queue` 需要 DXR Tier 1.1，检查 RR 原始追踪输入。合成玻璃场景使用 383×239、640×400 两种尺寸，1 SPP、6 次反弹，两种调度各预热 4 帧后取 17 帧追踪 GPU 时间戳中位数，并逐像素核对末帧六张浮点纹理与 D3D12 Error/Corruption。计时不含编译、AS、回读、重建及呈现。
 
 `--scene-session` 是 2026-10-28 新增的无 GPU 事务回归：解析/上传失败、取消、旧解析与旧上传迟到、失败导入恢复目录选择、关闭与空闲帧复用；还检查多材质逻辑网格、同名同变换但不同节点的身份、重新导入的稳定性与未知身份回退。
