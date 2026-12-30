@@ -24,6 +24,9 @@ cbuffer Frame : register(b0) {
     float4 CameraOrigin, CameraForward, CameraRight, CameraUp, Size, Control, Environment, Limits, SunDirection, SunRadiance;
     float4 PreviousOrigin, PreviousForward, PreviousRight, PreviousUp, PreviousSize;
     float4 Lighting, CausticBounds, CausticSettings, PathSettings, EnvironmentMap;
+#if DXR_SHARC
+    float4 RadianceSettings; // 网格更新步长、容量、探针统计、保留
+#endif
 }
 RaytracingAccelerationStructure Scene : register(t0);
 StructuredBuffer<Vertex> Vertices : register(t1);

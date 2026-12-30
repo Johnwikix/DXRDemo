@@ -18,7 +18,7 @@ void DirectClassic(Surface s,float3 v,inout uint rng,AreaProposal proposal,inout
     float3 factorD,factorS; NRD_MaterialFactors(s.n,v,DiffuseAlbedo(s),F0(s),s.roughness,factorD,factorS);
     // Delta lights retain deterministic direct lighting. Finite solar disks and
     // stochastic coverage use the denoised lobes, including their visibility noise.
-    uint lightCount=(uint)Control.w+(SunRadiance.x>0?1:0);
+    uint lightCount=(uint)Control.w+(any(SunRadiance.rgb>0)?1:0);
     for(uint lightIndex=0;lightIndex<lightCount;lightIndex++) {
         Light light;
         if(lightIndex<(uint)Control.w) light=Lights[lightIndex];
@@ -31,8 +31,9 @@ void DirectClassic(Surface s,float3 v,inout uint rng,AreaProposal proposal,inout
             if(light.directionRange.w>0) attenuation*=saturate(1-pow(distance/light.directionRange.w,4));
             if(light.positionType.w==2) { float cone=saturate((dot(-l,light.directionRange.xyz)-light.spot.y)/max(light.spot.x-light.spot.y,1e-6)); attenuation*=cone*cone; }
         }
+        if(attenuation<=0 || dot(s.n,l)<=0 || dot(s.g,l)<=0) continue;
         float3 d,r; float pdf; Bsdf(s,v,l,d,r,pdf); float nl=saturate(dot(s.n,l));
-        if(nl>0 && attenuation>0 && any(d+r>0)) {
+        if(any(d+r>0)) {
             bool stochastic; float3 visibility=Visibility(Offset(s,l),l,distance-Limits.x*4,rng,stochastic,true);
             if(any(visibility>0)) {
                 float3 energy=light.colorIntensity.rgb*light.colorIntensity.w*attenuation*nl*visibility;
@@ -53,13 +54,13 @@ void DirectClassic(Surface s,float3 v,inout uint rng,AreaProposal proposal,inout
         if(any(d+r>0)) {
             Surface lamp=Evaluate((uint)emitter.meta.z,(uint)emitter.meta.w,bary,0,-l);
             float cosine=abs(dot(lamp.g,-l)); Material lm=Materials[lamp.material];
-            if(lm.flags.z!=0||lamp.front!=0) {
+            if((lm.flags.z!=0 || lamp.front!=0) && any(lamp.emission>0) && (lm.flags.x!=1 || lamp.alpha>=lm.flags.y)) {
                 float lightPdf=EmitterAreaPdf(lo,proposal)*dist*dist/max(cosine,1e-10);
                 bool stochastic; float3 visibility=0;
-                if(cosine>0 && any(d+r>0)) visibility=Visibility(Offset(s,l),l,dist-max(Limits.x*8,dist*1e-5),rng,stochastic);
+                if(cosine>0) visibility=Visibility(Offset(s,l),l,dist-max(Limits.x*8,dist*1e-5),rng,stochastic);
                 if(cosine>0 && dot(s.n,l)>0 && any(visibility>0)) {
                     float3 energy=lamp.emission*saturate(dot(s.n,l))*Weight(lightPdf,pdf)/max(lightPdf,1e-10)*visibility;
-                    if(lm.flags.x==1 && lamp.alpha<lm.flags.y) energy=0; if(lm.flags.x==2) energy*=lamp.alpha;
+                    if(lm.flags.x==2) energy*=lamp.alpha;
                     diffuse+=d*energy; specular+=r*energy;
                     RecordLightFeedback(feedback,lo,throughput*(d+r)*energy,rng);
                     momentD+=l*_NRD_Luminance(d*energy/factorD); momentS+=l*_NRD_Luminance(r*energy/factorS);
@@ -80,6 +81,9 @@ void DirectClassic(Surface s,float3 v,inout uint rng,AreaProposal proposal,inout
         }
     }
 }
+#if DXR_SHARC
+#include "PathSharc.hlsli"
+#endif
 #include "SceneLighting.hlsli"
 #include "PathStablePlanes.hlsli"
 
@@ -159,9 +163,42 @@ bool SharpGlassDetail(Surface surface,ScatterResult scatter) {
         2*surface.roughness*surface.roughness <= CameraForward.w/Size.y);
 }
 
-void RenderPixel(bool transparentPass) {
+// RR 1 SPP 的实体线程直接着色，仅透射命中需要跨 dispatch 保存。
+// 每个像素最多入队一次，首项只用 pixel 字段计数。保留重心和 t 的原始精度。
+struct OpticalHit {
+    uint pixel,instanceAndCoverage,primitive;
+    float t;
+    float2 bary;
+};
+RWStructuredBuffer<OpticalHit> OpticalQueue : register(u26);
+
+void EnqueueOptical(uint2 pixel,Payload hit) {
+    uint start=0,count=WaveActiveCountBits(true);
+    if(WaveIsFirstLane()) InterlockedAdd(OpticalQueue[0].pixel,count,start);
+    uint slot=1+WaveReadLaneFirst(start)+WavePrefixCountBits(true);
+    OpticalHit item;
+    item.pixel=pixel.x|(pixel.y<<16);
+    item.instanceAndCoverage=hit.instance|((hit.transparency&1u)<<24);
+    item.primitive=hit.primitive;
+    item.t=hit.t;
+    item.bary=hit.bary;
+    OpticalQueue[slot]=item;
+}
+
+void RenderPixel(bool transparentPass,bool solidRr=false,bool opticalRr=false) {
     uint2 pixel=DispatchRaysIndex().xy;
-    if(!transparentPass) ReservoirsOut[pixel.y*(uint)Size.x+pixel.x]=(Reservoir)0;
+    Payload guide=(Payload)0;
+    if(opticalRr) {
+        uint index=pixel.y*(uint)Size.x+pixel.x;
+        if(index>=OpticalQueue[0].pixel) return;
+        OpticalHit item=OpticalQueue[index+1];
+        pixel=uint2(item.pixel&65535u,item.pixel>>16);
+        guide.instance=item.instanceAndCoverage&0xffffffu;
+        guide.transparency=2u|(item.instanceAndCoverage>>24);
+        guide.primitive=item.primitive;
+        guide.t=item.t;
+        guide.bary=item.bary;
+    }
     uint rng=pixel.x*73856093+pixel.y*19349663+(uint)Control.z*83492791+12345;
     float2 ndc=(float2(pixel)+.5+Size.zw)/Size.xy*2-1;
     float3 primary=normalize(CameraForward.xyz+CameraRight.xyz*ndc.x*(Size.x/Size.y)*CameraForward.w-CameraUp.xyz*ndc.y*CameraForward.w);
@@ -170,10 +207,21 @@ void RenderPixel(bool transparentPass) {
     float4 primarySurface=float4(primary,-1); uint primaryMaterial=0;
     // A separate deterministic guide ray prevents alpha coverage from changing the G-buffer every frame.
     uint guideRng=pixel.x*73856093+pixel.y*19349663+12345;
-    bool opaqueForNrd=!transparentPass && CameraUp.w!=0;
-    bool writeNrdGuides=transparentPass || ((uint)Environment.w&4)==0;
-    bool writeOpticalGuides=Limits.z!=0 || ((uint)Environment.w&1)!=0;
-    Payload guide=Trace(CameraOrigin.xyz,primary,CameraRight.w,false,guideRng,true,opaqueForNrd);
+    bool rrOnly=solidRr || opticalRr;
+    bool opaqueForNrd=!rrOnly && !transparentPass && CameraUp.w!=0;
+    bool writeNrdGuides=!rrOnly && (transparentPass || ((uint)Environment.w&4)==0);
+    bool writeOpticalGuides=rrOnly || Limits.z!=0 || ((uint)Environment.w&1)!=0;
+    if(!opticalRr) guide=Trace(CameraOrigin.xyz,primary,CameraRight.w,false,guideRng,true,opaqueForNrd);
+    if(solidRr && Limits.w!=0 && guide.instance!=0xffffffff) {
+        // 用材质上界保守分类，贴图和金属度仍由完整光学着色器判断。
+        if(Materials[Instances[guide.instance].mesh.z].transmission.x>0) {
+            EnqueueOptical(pixel,guide);
+            return;
+        }
+    }
+    // 自适应路径在像素末尾完整覆盖反馈，只有旧 ReSTIR 可能留下未写入的条目。
+    if(!transparentPass && PathSettings.y==0 && Lighting.x!=0)
+        ReservoirsOut[pixel.y*(uint)Size.x+pixel.x]=(Reservoir)0;
     bool coverage=(guide.transparency&1)!=0;
     bool glass=false;
     Reservoir feedback=(Reservoir)0;
@@ -191,9 +239,9 @@ void RenderPixel(bool transparentPass) {
         feedback.position=g.p; feedback.normal=g.n; feedback.material=g.material; feedback.roughness=g.roughness;
         glass=g.transmission>0;
         // 接近镜面的粗糙玻璃仍分层采样，但主 SH 降噪保留其实际界面引导。
-        stableSplit=PathSettings.w!=0 && !coverage && g.roughness<=.05 && SplitSurface(g);
-        srGlass=(((uint)Environment.w&2)!=0 || Limits.z!=0) && !coverage && glass && SplitSurface(g);
-        splitGlass=glass && (stableSplit || srGlass || (PathSettings.w!=0 && !coverage && SplitSurface(g)));
+        stableSplit=!rrOnly && PathSettings.w!=0 && !coverage && g.roughness<=.05 && SplitSurface(g);
+        srGlass=!solidRr && (((uint)Environment.w&2)!=0 || Limits.z!=0) && !coverage && glass && SplitSurface(g);
+        splitGlass=!solidRr && glass && (stableSplit || srGlass || (PathSettings.w!=0 && !coverage && SplitSurface(g)));
         if(splitGlass && g.transmission<1) glassBranches=3;
         // The center hit supplies the primary NRD guide. Sample actual pixel
         // coverage for low-roughness clear glass in that layer so subpixel
@@ -214,7 +262,7 @@ void RenderPixel(bool transparentPass) {
         Surface reconstructionSurface=g;
         float3 reconstructionView=-primary,reconstructionTint=1;
         bool opticalSky=false;
-        if(((uint)Environment.w&1)!=0 || srGlass) {
+        if((!rrOnly && ((uint)Environment.w&1)!=0) || srGlass) {
             float4 opticalSurface;
             uint opticalInterfaces;
             Surface endpoint; float3 endpointView,endpointTint;
@@ -259,13 +307,13 @@ void RenderPixel(bool transparentPass) {
     float3 cachedSum=0;
     float hitD=0,hitS=NRD_FrontEnd_SpecHitDistAveraging_Begin(),countD=0;
     uint pathsPerSample=transparentPass || splitGlass?glassBranches+glassStrata-1:1u;
-    uint pathCount=(uint)Control.x*pathsPerSample;
+    uint pathCount=solidRr?1u:(uint)Control.x*pathsPerSample;
     for(uint sample=0;sample<pathCount;sample++) {
         uint sampleIndex=(uint)Control.z*pathCount+sample;
         uint glassBranch=sample%pathsPerSample;
         bool primaryTransmission=glassBranch>0 && glassBranch<=glassStrata;
         float3 rayDirection=primary;
-        if(PathSettings.x!=0 || sampleRoughGlass) {
+        if((!rrOnly && PathSettings.x!=0) || sampleRoughGlass) {
             float2 sampleOffset=CameraSample(pixel,sampleIndex)+(sampleRoughGlass?Size.zw:0);
             float2 sampleNdc=(float2(pixel)+.5+sampleOffset)/Size.xy*2-1;
             rayDirection=normalize(CameraForward.xyz+CameraRight.xyz*sampleNdc.x*(Size.x/Size.y)*CameraForward.w-CameraUp.xyz*sampleNdc.y*CameraForward.w);
@@ -327,6 +375,17 @@ void RenderPixel(bool transparentPass) {
             if(bounce==0 || sharpDetail) sumE+=path.throughput*radiance;
             else AccumulatePath(path.throughput*radiance,firstLobe,firstDirection,factorD,factorS,sumD,sumS,momentD,momentS,plane,stableReflection,stableTransmission);
             if(m.flags.w!=0) break;
+#if DXR_SHARC
+            [branch] if(RadianceSettings.x>0 && !transparentPass && bounce==1 && firstLobe==0 && path.mediumCount==0) {
+                float3 indirect;
+                if(CachedIndirect(s,indirect)) {
+                    float3 value=path.throughput*indirect;
+                    value*=FireflyWeight(value,path.fireflyK);
+                    AccumulatePath(value,firstLobe,firstDirection,factorD,factorS,sumD,sumS,momentD,momentS,plane,stableReflection,stableTransmission);
+                    break;
+                }
+            }
+#endif
             float3 directD,directS,unfiltered,directMomentD,directMomentS;
             // At the depth limit there is no competing continuation sample for MIS.
             s.bsdfSampling=bounce+1<(uint)Control.y?1:0;
@@ -348,7 +407,12 @@ void RenderPixel(bool transparentPass) {
                 float3 localRadiance=directD+directS+(sharpDetail?0:unfiltered);
                 AccumulatePath(path.throughput*localRadiance,firstLobe,firstDirection,factorD,factorS,sumD,sumS,momentD,momentS,plane,stableReflection,stableTransmission);
             }
+            // 到达深度上限时，除单跳 NRD 的距离引导外，没有后续路径需要采样。
+            if(bounce+1==(uint)Control.y && !(writeNrdGuides && bounce==0)) break;
             float3 u=ScatterSamples(pixel,sampleIndex,bounce);
+            if(bounce==0 && !coverage && s.transmission==0 && PathSettings.x==0 &&
+                (PathSettings.w!=0 || (Limits.z!=0 && Control.x==1)))
+                u.z=PrimaryLobeSample(pixel,sampleIndex);
             // Stratify first-event glass closures for NRD and conventional SR.
             float splitWeight=1; bool splitSecondary=false;
             bool matchesGuide=hit.instance==guide.instance && s.material==primaryMaterial && (hit.transparency&1)==0;
@@ -449,3 +513,10 @@ void RayGen() { RenderPixel(false); }
 #endif
 [shader("raygeneration")]
 void TransparentRayGen() { RenderPixel(true); }
+
+[shader("raygeneration")]
+void ResetOpticalQueue() { OpticalQueue[0].pixel=0; }
+[shader("raygeneration")]
+void SolidRrRayGen() { RenderPixel(false,true,false); }
+[shader("raygeneration")]
+void OpticalRrRayGen() { RenderPixel(false,false,true); }

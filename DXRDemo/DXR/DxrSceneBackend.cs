@@ -13,7 +13,7 @@ using Float4 = System.Numerics.Vector4;
 namespace DXRDemo.DXR;
 
 /// <summary>Traces indexed, instanced PBR scenes with explicitly maintained DXR shaders.</summary>
-internal sealed unsafe class DxrSceneBackend : IDisposable, ISceneUploader
+internal sealed unsafe partial class DxrSceneBackend : IDisposable, ISceneUploader
 {
     private const int MaxTextures = GpuSceneCache.MaxTextures, OutputCount = 22;
     // 位号对应输出描述符顺序。所有模式都输出颜色、几何与 reactive。
@@ -46,6 +46,12 @@ internal sealed unsafe class DxrSceneBackend : IDisposable, ISceneUploader
     private PbrSignals? _boundSignals;
     // Structured-buffer ABIs are declared in SceneLighting.hlsli.
     private const int ReservoirStride = 64, PhotonStride = 64, PhotonCount = 131072, PhotonGridSize = 65536;
+    // OpticalHit 与 SceneTrace.hlsl 保持一致。队列首项保存计数。
+    private const int OpticalStride = 24;
+    private ID3D12Resource? _opticalQueue;
+    private bool _opticalAllocationFailed;
+    internal bool CompactOpticalPixels { get; set; } = true;
+    internal bool OpticalQueueActive { get; private set; }
     private readonly ID3D12Resource?[] _reservoirs = new ID3D12Resource?[2];
     private ID3D12Resource _photons = null!, _photonGrid = null!, _lightingTable = null!;
     private int _reservoirWidth, _reservoirHeight, _reservoirWrite, _previousFrame = -1;
@@ -80,7 +86,7 @@ internal sealed unsafe class DxrSceneBackend : IDisposable, ISceneUploader
     {
         public Vector4 Origin, Forward, Right, Up, Size, Control, Environment, Limits, SunDirection, SunRadiance;
         public Vector4 PreviousOrigin, PreviousForward, PreviousRight, PreviousUp, PreviousSize;
-        public Vector4 Lighting, CausticBounds, CausticSettings, PathSettings, EnvironmentMap;
+        public Vector4 Lighting, CausticBounds, CausticSettings, PathSettings, EnvironmentMap, RadianceSettings;
     }
     internal void Initialize(DxrDevice device)
     {
@@ -99,17 +105,30 @@ internal sealed unsafe class DxrSceneBackend : IDisposable, ISceneUploader
         parameters.Add(new(new RootDescriptorTable1(new DescriptorRange1(DescriptorRangeType.Sampler, MaxTextures, 0, 1)), ShaderVisibility.All));
         for (uint i = 9; i < 13; i++) parameters.Add(new(RootParameterType.UnorderedAccessView, new RootDescriptor1(i, 0), ShaderVisibility.All));
         parameters.Add(new(RootParameterType.ShaderResourceView, new RootDescriptor1(7, 0), ShaderVisibility.All));
+        parameters.Add(new(RootParameterType.UnorderedAccessView, new RootDescriptor1(26, 0), ShaderVisibility.All));
+        for (uint i = 27; i <= 30; i++)
+            parameters.Add(new(RootParameterType.UnorderedAccessView, new RootDescriptor1(i, 0), ShaderVisibility.All));
         _root = _gpu.Device.CreateRootSignature(new RootSignatureDescription1(RootSignatureFlags.None, parameters.ToArray())); _owned.Add(_root);
         InitializePipeline();
         _owned.Add(_pipeline);
         using (var props = _pipeline.QueryInterface<ID3D12StateObjectProperties>())
         {
             _table.Build(_gpu.Device, props);
-            _lightingTable = DxrResources.CreateUploadBuffer(_gpu.Device, 192); _owned.Add(_lightingTable);
-            void* records; _lightingTable.Map(0, null, &records).CheckError(); NativeMemory.Clear(records, 192);
+            uint tableBytes = SharcActive ? 576u : 384u;
+            _lightingTable = DxrResources.CreateUploadBuffer(_gpu.Device, tableBytes); _owned.Add(_lightingTable);
+            void* records; _lightingTable.Map(0, null, &records).CheckError(); NativeMemory.Clear(records, tableBytes);
             NativeMemory.Copy((void*)props.GetShaderIdentifier("ClearPhotonGrid"), records, 32);
             NativeMemory.Copy((void*)props.GetShaderIdentifier("PhotonGen"), (byte*)records + 64, 32);
             NativeMemory.Copy((void*)props.GetShaderIdentifier("TransparentRayGen"), (byte*)records + 128, 32);
+            NativeMemory.Copy((void*)props.GetShaderIdentifier("ResetOpticalQueue"), (byte*)records + 192, 32);
+            NativeMemory.Copy((void*)props.GetShaderIdentifier("SolidRrRayGen"), (byte*)records + 256, 32);
+            NativeMemory.Copy((void*)props.GetShaderIdentifier("OpticalRrRayGen"), (byte*)records + 320, 32);
+            if (SharcActive)
+            {
+                NativeMemory.Copy((void*)props.GetShaderIdentifier("ClearRadianceGrid"), (byte*)records + 384, 32);
+                NativeMemory.Copy((void*)props.GetShaderIdentifier("UpdateRadianceGrid"), (byte*)records + 448, 32);
+                NativeMemory.Copy((void*)props.GetShaderIdentifier("ResolveRadianceGrid"), (byte*)records + 512, 32);
+            }
             _lightingTable.Unmap(0);
         }
         _constants = DxrResources.CreateUploadBuffer(_gpu.Device, 512); _owned.Add(_constants);
@@ -132,6 +151,7 @@ internal sealed unsafe class DxrSceneBackend : IDisposable, ISceneUploader
     {
         bool inline = UseInlineTraversal && _gpu.SupportsInlineRayTracing && _gpu.HighestShaderModel >= ShaderModel.Model6_5;
         bool model69 = _gpu.SupportsShaderModel69;
+        if (TryInitializeSharc(inline, model69)) return;
         if (inline && model69 && ReorderThreads && TryBuildPipeline(model69: true, inline: true, reorder: true)) return;
         if (model69 && TryBuildPipeline(model69: true, inline, reorder: false)) return;
         if (inline && TryBuildPipeline(model69: false, inline: true, reorder: false)) return;
@@ -158,17 +178,42 @@ internal sealed unsafe class DxrSceneBackend : IDisposable, ISceneUploader
         }
     }
 
-    private void BuildPipeline(bool model69, bool inline, bool reorder)
+    private void BuildPipeline(bool model69, bool inline, bool reorder, string? sharcDirectory = null)
     {
         using var compiler = new DxrShaderCompiler();
-        compiler.CompileLibrary(Path.Combine(AppContext.BaseDirectory, "Shaders", "DXR", ShaderLibraryFile), model69, inline, reorder);
+        string source = Path.Combine(AppContext.BaseDirectory, "Shaders", "DXR", ShaderLibraryFile);
+        if (sharcDirectory != null) compiler.CompileSharcLibrary(source, model69, sharcDirectory);
+        else compiler.CompileLibrary(source, model69, inline, reorder);
+        ExportDescription[] exports = [new("RayGen"), new("TransparentRayGen"),
+            new("ResetOpticalQueue"), new("SolidRrRayGen"), new("OpticalRrRayGen"), new("PhotonGen"), new("ClearPhotonGrid"), new("ClosestHit"), new("AnyHit"), new("Miss")];
+        if (sharcDirectory != null)
+            exports = [.. exports, new("ClearRadianceGrid"), new("UpdateRadianceGrid"), new("ResolveRadianceGrid")];
         _pipeline = _gpu.Device.CreateStateObject<ID3D12StateObject>(new StateObjectDescription(StateObjectType.RaytracingPipeline,
-        [new(new DxilLibraryDescription(compiler.DxilBytes, [new("RayGen"), new("TransparentRayGen"), new("PhotonGen"), new("ClearPhotonGrid"), new("ClosestHit"), new("AnyHit"), new("Miss")])),
+        [new(new DxilLibraryDescription(compiler.DxilBytes, exports)),
          new(new HitGroupDescription("HitGroup_Sphere", HitGroupType.Triangles, anyHitShaderImport: "AnyHit", closestHitShaderImport: "ClosestHit")),
          new(new GlobalRootSignature(_root)), new(new RaytracingPipelineConfig(1)), new(new RaytracingShaderConfig(28, 8))]));
-        ActualShaderModel = (model69 ? ShaderModel.Model6_9 : ShaderModel.Model6_5).ToString();
+        ActualShaderModel = (model69 ? ShaderModel.Model6_9 : sharcDirectory != null ? ShaderModel.Model6_6 : ShaderModel.Model6_5).ToString();
         InlineTraversalActive = inline;
         SerActive = reorder;
+    }
+
+    private bool PrepareOpticalQueue(int width, int height)
+    {
+        if (_opticalQueue != null) return true;
+        if (_opticalAllocationFailed) return false;
+        try
+        {
+            ulong bytes = checked(((ulong)width * (ulong)height + 1) * OpticalStride);
+            _opticalQueue = DxrResources.CreateDefaultBuffer(_gpu.Device, bytes,
+                ResourceFlags.AllowUnorderedAccess, ResourceStates.UnorderedAccess);
+            return true;
+        }
+        catch (SharpGenException error) when (unchecked((uint)error.ResultCode.Code) == 0x8007000E)
+        {
+            // 可选队列显存不足时继续使用原来的完整着色器，等尺寸变化后再尝试。
+            _opticalAllocationFailed = true;
+            return false;
+        }
     }
 
     private void Begin() { _gpu.CommandAllocator.Reset(); _gpu.CommandList.Reset(_gpu.CommandAllocator); }
@@ -232,6 +277,9 @@ internal sealed unsafe class DxrSceneBackend : IDisposable, ISceneUploader
         if (raw.Width != _reservoirWidth || raw.Height != _reservoirHeight)
         {
             _historyValid = false;
+            _opticalQueue?.Dispose();
+            _opticalQueue = null;
+            _opticalAllocationFailed = false;
             for (int i = 0; i < 2; i++)
             {
                 _reservoirs[i]?.Dispose();
@@ -255,6 +303,11 @@ internal sealed unsafe class DxrSceneBackend : IDisposable, ISceneUploader
             _boundOutput = raw;
             _boundSignals = signals;
         }
+        bool specializeRr = CompactOpticalPixels && InlineTraversalActive && !SerActive && samples == 1 &&
+            rayReconstruction && compactGuides && !optixGuides && !ReferenceMode && ShaderLibraryFile == "SceneTrace.hlsl";
+        if (specializeRr && scene.HasTransmission)
+            specializeRr = PrepareOpticalQueue(raw.Width, raw.Height);
+        OpticalQueueActive = specializeRr && scene.HasTransmission;
         Constants data = new() { Origin = new(camera.Origin, camera.Near), Forward = new(camera.Forward, MathF.Tan(camera.VerticalFov * .5f)),
             Right = new(camera.Right, camera.Far), Up = new(camera.Up, 0), Size = new(raw.Width, raw.Height, jitter.X, jitter.Y),
             Control = new(samples, bounces, frame, scene.Asset.Lights.Length), Environment = new(environment, scene.EmitterCount, scene.EmitterPower,
@@ -275,6 +328,11 @@ internal sealed unsafe class DxrSceneBackend : IDisposable, ISceneUploader
             data.CausticSettings == _previous.CausticSettings && data.Forward.W == _previous.Forward.W &&
             Vector3.Dot(camera.Forward, new(_previous.Forward.X, _previous.Forward.Y, _previous.Forward.Z)) > .9f &&
             Vector3.Distance(camera.Origin, new(_previous.Origin.X, _previous.Origin.Y, _previous.Origin.Z)) < data.Limits.Y * .1f;
+        if (SharcActive && !ReferenceMode && bounces > 1)
+        {
+            int step = Math.Max(6, Math.Max((raw.Width + 319) / 320, (raw.Height + 179) / 180));
+            data.RadianceSettings = new(step, RadianceCapacity, CollectSharcStatistics ? 1 : 0, 0);
+        }
         data.Lighting.Y = compatible ? 1 : 0;
         void* pointer; _constants.Map(0, null, &pointer).CheckError(); *(Constants*)pointer = data; _constants.Unmap(0);
         Begin(); var cmd = _gpu.CommandList;
@@ -306,8 +364,28 @@ internal sealed unsafe class DxrSceneBackend : IDisposable, ISceneUploader
             cmd.ResourceBarrierUnorderedAccessView(_photons); cmd.ResourceBarrierUnorderedAccessView(_photonGrid);
         }
         _traceTimer!.Begin(cmd);
-        cmd.DispatchRays(new(new(_table.Buffer.GPUVirtualAddress, 64), new(_table.Buffer.GPUVirtualAddress + 64, 64, 64),
+        RecordSharc(cmd, data, !compatible);
+        if (OpticalQueueActive)
+        {
+            cmd.SetComputeRootUnorderedAccessView(15, _opticalQueue!.GPUVirtualAddress);
+            cmd.DispatchRays(new(new(_lightingTable.GPUVirtualAddress + 192, 64), default, default, default, 1, 1, 1));
+            cmd.ResourceBarrierUnorderedAccessView(_opticalQueue);
+        }
+        else if (specializeRr)
+        {
+            // 无透射材质的专用入口不会访问队列，仍绑定有效地址。
+            cmd.SetComputeRootUnorderedAccessView(15, _photonGrid.GPUVirtualAddress);
+        }
+        ulong main = specializeRr ? _lightingTable.GPUVirtualAddress + 256 : _table.Buffer.GPUVirtualAddress;
+        cmd.DispatchRays(new(new(main, 64), new(_table.Buffer.GPUVirtualAddress + 64, 64, 64),
             new(_table.Buffer.GPUVirtualAddress + 128, 64, 64), default, (uint)raw.Width, (uint)raw.Height, 1));
+        if (OpticalQueueActive)
+        {
+            // 两个入口写入的像素不重叠。计数和首命中记录在 GPU 端消费，无 CPU 回读。
+            cmd.ResourceBarrierUnorderedAccessView(_opticalQueue!);
+            cmd.DispatchRays(new(new(_lightingTable.GPUVirtualAddress + 320, 64), new(_table.Buffer.GPUVirtualAddress + 64, 64, 64),
+                new(_table.Buffer.GPUVirtualAddress + 128, 64, 64), default, (uint)raw.Width, (uint)raw.Height, 1));
+        }
         Span<ResourceBarrier> barriers = stackalloc ResourceBarrier[OutputCount + 1];
         uint written = compactGuides ? CompactOutputs | (optixGuides || rayReconstruction ? OpticalOutputs : 0) : (1u << OutputCount) - 1;
         int barrierCount = 0;
@@ -348,6 +426,7 @@ internal sealed unsafe class DxrSceneBackend : IDisposable, ISceneUploader
         cmd.SetComputeRootUnorderedAccessView(11, _reservoirs[1 - _reservoirWrite]!.GPUVirtualAddress);
         cmd.SetComputeRootUnorderedAccessView(12, _photons.GPUVirtualAddress); cmd.SetComputeRootUnorderedAccessView(13, _photonGrid.GPUVirtualAddress);
         cmd.SetPipelineState1(_pipeline);
+        _sharc?.Bind(cmd);
         cmd.DispatchRays(new(new(_lightingTable.GPUVirtualAddress + 128, 64), new(_table.Buffer.GPUVirtualAddress + 64, 64, 64),
             new(_table.Buffer.GPUVirtualAddress + 128, 64, 64), default, (uint)_reservoirWidth, (uint)_reservoirHeight, 1));
         cmd.ResourceBarrierUnorderedAccessView(output); cmd.ResourceBarrierUnorderedAccessView(_outputs[11]!);
@@ -377,6 +456,7 @@ internal sealed unsafe class DxrSceneBackend : IDisposable, ISceneUploader
         // End 已等待本消费者的每次提交；设备移除或清理异常也不能跳过其他所有者。
         Release(_sceneLease); _sceneLease = null;
         Release(_table);
+        Release(_opticalQueue);
         foreach (var reservoir in _reservoirs) Release(reservoir);
         for (int i = _owned.Count - 1; i >= 0; i--) Release(_owned[i]);
         _owned.Clear();

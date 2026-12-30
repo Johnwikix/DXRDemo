@@ -39,6 +39,7 @@
     <Compile Include="TemporalSceneProbe.cs" />
     <Compile Include="EnvironmentSamplingProbe.cs" />
     <Compile Include="OptixProbe.cs" />
+    <Compile Include="SharcProbe.cs" />
     <Compile Include="SunGlassProbe.cs" />
     <Compile Include="SunShadowProbe.cs" />
     <Compile Include="DenoiserSrProbe.cs" />

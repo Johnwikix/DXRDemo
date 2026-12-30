@@ -23,12 +23,14 @@ if (args.Contains("--nrd-motion")) { DxrDevice.TryActivateAgilityRuntime(); NrdM
 if (args.Contains("--temporal-convergence")) { TemporalConvergenceProbe.Run(); return; }
 if (args.Contains("--environment-sampling")) { DxrDevice.TryActivateAgilityRuntime(); EnvironmentSamplingProbe.Run(); return; }
 if (args.Contains("--optix") && !args.Contains("--temporal-scene")) { DxrDevice.TryActivateAgilityRuntime(); OptixProbe.Run(); return; }
+if (args.Contains("--sharc-active") || args.Contains("--sharc-fallback")) { SharcProbe.Run(args.Contains("--sharc-active")); return; }
 if (args.Contains("--sun-glass")) { DxrDevice.TryActivateAgilityRuntime(); SunGlassProbe.Run(args); return; }
 if (args.Contains("--sun-shadow")) { DxrDevice.TryActivateAgilityRuntime(); SunShadowProbe.Run(args); return; }
 if (args.Contains("--sr-detail") || args.Contains("--sr-mips") || args.Contains("--sr-bistro")) { DxrDevice.TryActivateAgilityRuntime(); DenoiserSrProbe.Run(args); return; }
 if (args.Contains("--temporal-scene")) { DxrDevice.TryActivateAgilityRuntime(); await TemporalSceneProbe.Run(args); return; }
 if (args.Contains("--offline")) { DxrDevice.TryActivateAgilityRuntime(); await OfflineProbe.Run(args); return; }
 if (args.Contains("--lighting-scene")) { await LightingProbe.SceneAblation(args.SkipWhile(a => a != "--lighting-scene").Skip(1).FirstOrDefault() ?? "baseline"); return; }
+if (args.Contains("--optical-queue")) { LightingProbe.OpticalQueue(); return; }
 if (args.Contains("--lighting")) { LightingProbe.Run(); return; }
 if (args.Contains("--glass-edge")) { GlassTemporalProbe.Edge(); return; }
 if (args.Contains("--glass-sr")) { GlassReconstructionProbe.Run(); return; }

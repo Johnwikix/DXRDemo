@@ -22,6 +22,8 @@
 
 `--raster-scenes` 在 160×100、无 jitter、固定相机下，逐一对照四个封装资产的光栅深度与既有 DxrSceneBackend 主射线。材质副本关闭 alpha/透射以隔离几何；透明由 `--raster` 单独覆盖。深度断言计入 1/256 像素取整误差，薄片遮挡变化使用独立 CPU 三角形固定网格投影/插值复核（相对 4e-6 加绝对 1e-10），不把连续射线深度当成逐位相同的硬件光栅结果。CPU 参考只处理当前回查样本的未跨近面三角形；缺少可验证参考仍触发失败。覆盖率必须超过 .98，各场景有效深度比较超过 100。
 
+`--optical-queue` 需要 DXR Tier 1.1，检查 RR 原始追踪输入。合成玻璃场景使用 383×239、640×400 两种尺寸，1 SPP、6 次反弹，两种调度各预热 4 帧后取 17 帧追踪 GPU 时间戳中位数，并逐像素核对末帧六张浮点纹理与 D3D12 Error/Corruption。计时不含编译、AS、回读、重建及呈现。
+
 `--scene-session` 是 2026-10-28 新增的无 GPU 事务回归：解析/上传失败、取消、旧解析与旧上传迟到、失败导入恢复目录选择、关闭与空闲帧复用；还检查多材质逻辑网格、同名同变换但不同节点的身份、重新导入的稳定性与未知身份回退。
 
 `--scene-session-gpu` 用 64×48 原生帧执行真实 GPU 上传、非法候选失败恢复、导入目录提交及共享会话借用生命周期；要求 D3D12 Error/Corruption 为零。该模式固定关闭 SR/降噪以隔离场景事务，不代表厂商 SDK 或画质回归。
@@ -271,3 +273,7 @@ output directory by MSBuild. `ui_settings.py MAIN_HWND SETTINGS_HWND MODEL DENOI
 HDR` drives actual lvt controls using a fresh UIA tree before each action.
 
 Model attribution and terms are bundled with the assets in `SOURCES.md`.
+
+## 可选 SHaRC 验证
+
+`--sharc-active` 强制验证主路径的缓存命中和历史失效，`--sharc-fallback` 验证未配置 SDK 或给出错误目录时仍执行普通追踪。运行命令与硬件条件见 [SHaRC 辐射缓存](../../docs/SHARC.md)。
