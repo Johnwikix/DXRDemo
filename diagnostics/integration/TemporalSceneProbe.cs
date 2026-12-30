@@ -30,7 +30,8 @@ internal static class TemporalSceneProbe
         int referenceSpp = Option("--reference-spp", 32, 64), referenceSeed = Option("--reference-seed", 100000, 1000000000);
         int samples = Option("--spp", 1, 16), bounces = Option("--bounces", 8, 32);
         int textureSize = Option("--texture-size", 1024, 4096);
-        bool useNrd = args.Contains("--nrd");
+        bool reblur = args.Contains("--reblur");
+        bool useNrd = args.Contains("--nrd") || reblur;
         bool useOptix = args.Contains("--optix");
         if (useNrd && useOptix) throw new ArgumentException("Choose --nrd or --optix.");
         int outputIndex = Array.IndexOf(args, "--output");
@@ -67,12 +68,13 @@ internal static class TemporalSceneProbe
         using var signals = new PbrSignals(device, width, height);
         using var reconstruction = new PathTracingResolve(device);
         using var target = device.CreateTexture2D<Rgba64>(width, height);
-        reconstruction.Configure(ReconstructionMode.Off, 100, width, height, useNrd, true, useOptix);
+        reconstruction.Configure(ReconstructionMode.Off, 100, width, height, useNrd, true, useOptix, reblur);
         Require(reconstruction.LinearPipelineActive && reconstruction.Status.NrdActive == useNrd, reconstruction.Status.Message);
         Require(!useOptix || reconstruction.Status.OptixActive, reconstruction.Status.Message);
+        Require(reconstruction.Status.ReblurActive == reblur, reconstruction.Status.Message);
         if (useNrd) reconstruction.PrepareStablePlanes();
         float exposureStops = RtxptAssets.InitialExposure(RtxptScene.Bistro);
-        string directory = Path.GetFullPath(outputDirectory ?? ($"output/temporal-bistro-{width}x{height}" + (useNrd ? "-nrd" : ""))); Directory.CreateDirectory(directory);
+        string directory = Path.GetFullPath(outputDirectory ?? ($"output/temporal-bistro-{width}x{height}" + (reblur ? "-reblur" : useNrd ? "-nrd" : ""))); Directory.CreateDirectory(directory);
         int pixelChannels = width * height * 3;
         double[] rawSum = new double[pixelChannels], rawSquare = new double[pixelChannels];
         double[] temporalSum = new double[pixelChannels], temporalSquare = new double[pixelChannels];
@@ -84,9 +86,10 @@ internal static class TemporalSceneProbe
         {
             backend.Trace(camera, frame, samples, bounces, default, environment, raw, normals, surfaces, guide, signals, opaqueForNrd: useNrd, optixGuides: useOptix);
             Require(reconstruction.Execute(raw, normals, surfaces, target, default, 3, default,
-                useNrd ? RayTraceDenoiserMode.NrdRelax : useOptix ? RayTraceDenoiserMode.Optix : RayTraceDenoiserMode.TemporalOnly,
+                reblur ? RayTraceDenoiserMode.NrdReblur : useNrd ? RayTraceDenoiserMode.NrdRelax : useOptix ? RayTraceDenoiserMode.Optix : RayTraceDenoiserMode.TemporalOnly,
                 HdrRenderParameters.Default, 1.0 / 60, guide, camera, signals, exposureStops, transparentBackend: useNrd ? backend : null), reconstruction.Status.Message);
             Require(!useOptix || reconstruction.Status.OptixActive && reconstruction.OptixDispatchCount == frame + 1, reconstruction.Status.Message);
+            if (reblur) Require(reconstruction.Status.ReblurActive && reconstruction.NrdDispatchCount > 5, "REBLUR did not execute.");
             int number = frame + 1;
             bool capture = number is 1 or 4 or 8 or 16 or 32 or 64 or 128 or 256 or 1024 || number == frames;
             bool measure = frame >= frames - measuredFrames;
@@ -169,7 +172,7 @@ internal static class TemporalSceneProbe
             var message = messages.GetMessage(i);
             Require(message.Severity is not (MessageSeverity.Error or MessageSeverity.Corruption), message.Description);
         }
-        var result = new { scene = asset.Name, gpu = GpuName(device), denoiser = useNrd ? "NrdRelax" : useOptix ? "Optix" : "TemporalOnly", width, height, samples, bounces, frames,
+        var result = new { scene = asset.Name, gpu = GpuName(device), denoiser = reblur ? "NrdReblur" : useNrd ? "NrdRelax" : useOptix ? "Optix" : "TemporalOnly", width, height, samples, bounces, frames,
             optixDispatches = reconstruction.OptixDispatchCount, optixGpuMilliseconds = reconstruction.OptixGpuMilliseconds,
             fireflyThreshold, adaptiveLighting = backend.AdaptiveLightingEnabled, caustics = backend.CausticsEnabled,
             referenceSamples = referenceFrames * referenceSpp, referenceKind, exposureStops, rawLateFrameRms = rawRms, temporalLateFrameRms = temporalRms,

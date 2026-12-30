@@ -43,7 +43,12 @@ internal static unsafe class ReconstructionProbe
             Render(pass, target, false, 6);
             Require(pass.ReconstructionStatus is { Active: ReconstructionMode.Fsr, NrdActive: false }, "Missing NRD disabled the independent SR provider");
             VerifyPixels(target); VerifyDebug(queue);
-            Console.WriteLine("PASS missing NRD DLL: explicit Temporal fallback; FSR still executes");
+            pass.DenoiserMode = RayTraceDenoiserMode.NrdReblur;
+            Render(pass, target, false, 6);
+            Require(pass.ReconstructionStatus is { Active: ReconstructionMode.Fsr, NrdActive: false, ReblurActive: false },
+                "Missing NRD disabled FSR for REBLUR");
+            VerifyPixels(target); VerifyDebug(queue);
+            Console.WriteLine("PASS missing NRD DLL: explicit Temporal fallback for RELAX and REBLUR; FSR still executes");
             return;
         }
         Require(status.NrdAvailable && status.NrdActive && pass.NrdDispatchCount > 5, "Official NRD did not run at native resolution");
@@ -70,7 +75,8 @@ internal static unsafe class ReconstructionProbe
                     Render(pass, target, hdr, 6);
                     var active = pass.ReconstructionStatus!;
                     Require(active.Active == mode, active.Message);
-                    Require(active.NrdActive == (denoiser == RayTraceDenoiserMode.NrdRelax), active.Message);
+                    Require(active.NrdActive == (denoiser is RayTraceDenoiserMode.NrdRelax or RayTraceDenoiserMode.NrdReblur), active.Message);
+                    Require(active.ReblurActive == (denoiser == RayTraceDenoiserMode.NrdReblur), active.Message);
                     if (active.NrdActive) Require(pass.NrdDispatchCount > 5, "NRD fallback was counted as success");
                     Require(active.OptixActive == (denoiser == RayTraceDenoiserMode.Optix && active.OptixAvailable), active.Message);
                     if (active.OptixActive) Require(pass.OptixDispatchCount > 0, "OptiX fallback was counted as success");
@@ -326,15 +332,27 @@ internal static unsafe class ReconstructionProbe
     }
 
     /// <summary>Compares the actual NRD output with an independently sampled 512-SPP reference.</summary>
-    private static void VerifyNrdQuality(DxrDevice device, ID3D12Device5 native, ID3D12InfoQueue info)
+    internal static void RunReblurQuality()
     {
+        using var debug = D3D12.D3D12GetDebugInterface<ID3D12Debug>();
+        debug.EnableDebugLayer();
+        using var device = DxrDevice.CreateDefault();
+        using var native = NativeDevice(device);
+        using var queue = native.QueryInterface<ID3D12InfoQueue>();
+        VerifyNrdQuality(device, native, queue, reblur: true);
+        VerifyDebug(queue);
+    }
+
+    private static void VerifyNrdQuality(DxrDevice device, ID3D12Device5 native, ID3D12InfoQueue info, bool reblur = false)
+    {
+        var denoiser = reblur ? RayTraceDenoiserMode.NrdReblur : RayTraceDenoiserMode.NrdRelax;
         const int width = 320, height = 180;
         SceneDocument document = RtxptAssets.LoadAsync(RtxptScene.Convergence).GetAwaiter().GetResult();
         SceneAsset asset = document.Scenes[document.DefaultScene];
         CameraFrame camera = asset.DefaultCamera ?? throw new InvalidOperationException("Convergence fixture has no authored camera");
         using var sr = new PathTracingResolve(device);
-        sr.Configure(ReconstructionMode.Off, 100, width, height, true, true);
-        Require(sr.Status.NrdActive, sr.Status.Message);
+        sr.Configure(ReconstructionMode.Off, 100, width, height, true, true, reblur: reblur);
+        Require(sr.Status.NrdActive && sr.Status.ReblurActive == reblur, sr.Status.Message);
         sr.PrepareStablePlanes();
         // Keep the noisy input and 512-SPP reference on identical independent transport.
         using var backend = new DxrSceneBackend { ReferenceMode = true, CausticsEnabled = false };
@@ -350,12 +368,12 @@ internal static unsafe class ReconstructionProbe
         {
             backend.Trace(view, frame, 2, bounces, default, 1, raw, normals, surfaces, normalRoughness, signals, opaqueForNrd: true);
             Require(sr.Execute(raw, normals, surfaces, target, default, 0, default,
-                RayTraceDenoiserMode.NrdRelax, HdrRenderParameters.Default, 1.0 / 60, normalRoughness, view, signals,
+                denoiser, HdrRenderParameters.Default, 1.0 / 60, normalRoughness, view, signals,
                 transparentBackend: backend), sr.Status.Message);
             Require(sr.NrdDispatchCount > 5, "Official NRD dispatch missing");
         }
         for (int frame = 0; frame < 64; frame++) Frame(frame, camera);
-        SavePpm(target, "output/NRD-native-sdr.ppm");
+        SavePpm(target, reblur ? "output/REBLUR-native-sdr.ppm" : "output/NRD-native-sdr.ppm");
         float[] denoised = ReadTexture(native, sr.DenoisedColor, true);
         float[] viewZ = ReadTexture(native, sr.NrdViewZ, false);
         Float4[,] noisy = raw.ToArray(), geometry = surfaces.ToArray(), normalGuide = normalRoughness.ToArray(), diffuse = signals.Diffuse.ToArray();
@@ -411,10 +429,11 @@ internal static unsafe class ReconstructionProbe
         sr.Reset(); Frame(0, camera, 1);
         float[] reset = ReadTexture(native, sr.DenoisedColor, true);
         using var fresh = new PathTracingResolve(device);
-        fresh.Configure(ReconstructionMode.Off, 100, width, height, true, true);
+        fresh.Configure(ReconstructionMode.Off, 100, width, height, true, true, reblur: reblur);
+        Require(fresh.Status.NrdActive && fresh.Status.ReblurActive == reblur, fresh.Status.Message);
         fresh.PrepareStablePlanes();
         Require(fresh.Execute(raw, normals, surfaces, target, default, 0, default,
-            RayTraceDenoiserMode.NrdRelax, HdrRenderParameters.Default, 1.0 / 60, normalRoughness, camera, signals,
+            denoiser, HdrRenderParameters.Default, 1.0 / 60, normalRoughness, camera, signals,
             transparentBackend: backend), fresh.Status.Message);
         float[] clean = ReadTexture(native, fresh.DenoisedColor, true);
         Require(reset.Zip(clean, (a, b) => Math.Abs(a - b)).Max() < 0.0001f, "NRD reset differs from a new context");
