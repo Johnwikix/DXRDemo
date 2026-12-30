@@ -91,14 +91,14 @@ internal sealed unsafe partial class DxrSceneBackend
         commands.ResourceBarrierUnorderedAccessView(null!);
         if (reset)
         {
-            commands.DispatchRays(new(new(_lightingTable.GPUVirtualAddress + 384, 64), default, default, default, RadianceCapacity, 1, 1));
+            commands.DispatchRays(new(new(_lightingTable.GPUVirtualAddress + 256, 64), default, default, default, RadianceCapacity, 1, 1));
             commands.ResourceBarrierUnorderedAccessView(null!);
             SharcResetCount++;
         }
-        commands.DispatchRays(new(new(_lightingTable.GPUVirtualAddress + 448, 64), default, default, default,
+        commands.DispatchRays(new(new(_lightingTable.GPUVirtualAddress + 320, 64), default, default, default,
             ((uint)frame.Size.X + step - 1) / step, ((uint)frame.Size.Y + step - 1) / step, 1));
         commands.ResourceBarrierUnorderedAccessView(null!);
-        commands.DispatchRays(new(new(_lightingTable.GPUVirtualAddress + 512, 64), default, default, default, RadianceCapacity, 1, 1));
+        commands.DispatchRays(new(new(_lightingTable.GPUVirtualAddress + 384, 64), default, default, default, RadianceCapacity, 1, 1));
         commands.ResourceBarrierUnorderedAccessView(null!);
         SharcUpdateCount++;
     }

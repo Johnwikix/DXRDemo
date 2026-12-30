@@ -185,7 +185,12 @@ void EnqueueOptical(uint2 pixel,Payload hit) {
     OpticalQueue[slot]=item;
 }
 
-void RenderPixel(bool transparentPass,bool solidRr=false,bool opticalRr=false) {
+// 两次派发使用同一份 DXIL，避免不同入口的优化改变浮点舍入与后续随机路径。
+cbuffer OpticalDispatch : register(b1) { uint OpticalPhase; }
+
+void RenderPixel(bool transparentPass) {
+    bool solidRr=!transparentPass && OpticalPhase==1;
+    bool opticalRr=!transparentPass && OpticalPhase==2;
     uint2 pixel=DispatchRaysIndex().xy;
     Payload guide=(Payload)0;
     if(opticalRr) {
@@ -516,7 +521,3 @@ void TransparentRayGen() { RenderPixel(true); }
 
 [shader("raygeneration")]
 void ResetOpticalQueue() { OpticalQueue[0].pixel=0; }
-[shader("raygeneration")]
-void SolidRrRayGen() { RenderPixel(false,true,false); }
-[shader("raygeneration")]
-void OpticalRrRayGen() { RenderPixel(false,false,true); }
